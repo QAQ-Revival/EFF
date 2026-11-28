@@ -58,7 +58,7 @@ inline Prepared BuildRanges(R::Reader& reader,const std::vector<Rewrite>& rewrit
   for(const auto& row:byMember){const auto& pieces=row.second->pieces;const auto& member=reader.directory.members[row.first];
     identity&=pieces.size()==1&&!pieces[0].bytes&&!pieces[0].view&&pieces[0].offset==0&&pieces[0].size==member.size;}
   if(identity)return BuildRanges(reader,{},literalBudget);
-  auto appendBlock=[&](size_t decoded,size_t encoded,uint16_t flags){
+  auto appendBlock=[&](size_t decoded,size_t encoded,uint16_t flags,uint32_t extension=0){
     if(!flags){
       for(size_t left=decoded;left;){
         if(!result.blocks.empty()&&!result.blocks.back().flags&&result.blocks.back().decoded<size_t(UINT32_MAX)){
@@ -69,7 +69,7 @@ inline Prepared BuildRanges(R::Reader& reader,const std::vector<Rewrite>& rewrit
           result.blocks.push_back({step,step,0});left-=step;
         }
       }
-    }else result.blocks.push_back({decoded,encoded,flags});
+    }else result.blocks.push_back({decoded,encoded,flags,extension});
   };
   auto literal=[&](std::shared_ptr<const Bytes> bytes){if(bytes->empty())return;
     Require(result.literalBytes<=literalBudget&&bytes->size()<=literalBudget-result.literalBytes,"native splice literal budget exhausted");
@@ -95,7 +95,7 @@ inline Prepared BuildRanges(R::Reader& reader,const std::vector<Rewrite>& rewrit
     while(size){auto local=at-it->decodedOffset,n=std::min(size,it->block.decoded-local);Require(n,"native splice original block made no progress");
       if(!it->block.flags||(!local&&n==it->block.decoded)){
         auto encoded=it->block.flags?it->block.encoded:n;auto offset=AddSize(it->offset,it->block.flags?0:local);
-        appendBlock(n,encoded,it->block.flags);result.spans.push_back({0,offset,encoded,{}});result.reusedEncoded=AddSize(result.reusedEncoded,encoded);result.decoded=AddSize(result.decoded,n);
+        appendBlock(n,encoded,it->block.flags,it->block.extension);result.spans.push_back({0,offset,encoded,{}});result.reusedEncoded=AddSize(result.reusedEncoded,encoded);result.decoded=AddSize(result.decoded,n);
       }else literal(std::make_shared<const Bytes>(reader.ReadAt(at,n,literalBudget-result.literalBytes)));
       at+=n;size-=n;++it;
     }

@@ -64,8 +64,8 @@ inline std::vector<NativeReference> RendererMaterialSlots(const Type& type,const
 // the owning GameObject actually references; names and scene state play no role.
 template<class Project> inline std::vector<MeshConsumer> ProjectedMeshConsumers(const SerializedLayout& layout,
     const std::string& cab,const std::set<NativeReference>& selected,const Project& project,
-    std::string (*canonical)(std::string)=nullptr) {
-  if(selected.empty())return {};
+    std::string (*canonical)(std::string)=nullptr,std::set<NativeReference>* observed=nullptr) {
+  if(selected.empty()&&!observed)return {};
   std::set<NativeReference> lookup=selected;
   if(canonical){lookup.clear();for(auto reference:selected){reference.first=canonical(std::move(reference.first));lookup.insert(std::move(reference));}}
   std::vector<MeshConsumer> result;
@@ -79,7 +79,9 @@ template<class Project> inline std::vector<MeshConsumer> ProjectedMeshConsumers(
   for(auto id:ordered){const auto& type=layout.types.at(layout.objects.at(id).type);
     auto value=project(id,{"m_Mesh","m_GameObject"});auto mesh=NullableReference(type,Child(type,value,"m_Mesh"),layout,cab);
     auto key=mesh;if(canonical)key.first=canonical(key.first);
-    if(!mesh.second||!lookup.count(key))continue;
+    if(!mesh.second)continue;
+    if(observed)observed->insert(key);
+    if(!lookup.count(key))continue;
     if(type.classId==137){result.push_back({id,0,mesh});continue;}
     auto owner=NullableReference(type,Child(type,value,"m_GameObject"),layout,cab);
     Require(owner.first==cab&&owner.second&&layout.objects.count(owner.second),"static MeshFilter has no local GameObject");
@@ -686,9 +688,24 @@ public:
           retainedMaterials=RendererMaterials(type,original,layout,cab);if(!retainedMaterials.empty())materialReference=retainedMaterials.front();
         }else if(part.material.empty()){
           auto sourceSlots=RendererMaterialSlots(type,original,layout,cab);
-          Require(part.materialSlot<sourceSlots.size()&&sourceSlots[part.materialSlot].second,
-            "Renderer source Material slot is absent: "+pid+" slot="+std::to_string(part.materialSlot));
-          materialReference=sourceSlots[part.materialSlot];
+          if(part.materialSlot<sourceSlots.size()&&sourceSlots[part.materialSlot].second) {
+            // A valid INI source slot wins.  It is independent of the
+            // author's Blender SubMesh/material slot used during export.
+            materialReference=sourceSlots[part.materialSlot];
+          } else {
+            // Blender splits one author Mesh into one Part per author
+            // SubMesh/material slot. The matched game Renderer can still
+            // expose a single material for that whole Mesh. In that case all
+            // inherited author Parts use the sole non-null source material.
+            size_t only=sourceSlots.size();
+            for(size_t slot=0;slot<sourceSlots.size();++slot)if(sourceSlots[slot].second){
+              if(only!=sourceSlots.size()){only=sourceSlots.size()+1;break;}
+              only=slot;
+            }
+            Require(only<sourceSlots.size(),
+              "Renderer source Material slot is absent or ambiguous: "+pid+" slot="+std::to_string(part.materialSlot));
+            materialReference=sourceSlots[only];
+          }
         }else if(materialReferences){
           auto variant=materialReferences->find({rid,pid});
           Require(variant!=materialReferences->end(),"Renderer material variant missing for source Renderer/Part");

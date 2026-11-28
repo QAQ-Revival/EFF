@@ -1,3 +1,31 @@
+# EFF v2.0.18
+
+- Adds a preview of Lua author panels for Format 3 mods. Authors can build tabs, custom layouts, image buttons, and backgrounds, then connect them to existing INI actions, material controls, and animation playback. Players can enable author panels and their shortcuts from Ins. See the [author guide](https://github.com/ssice-a/EFF/blob/v2.0.18/docs/custom-mod-gui.md).
+- Makes the Ins window resizable. Closing an author panel or pressing F10 releases its Lua, image, and widget state. A busy author panel leaves room for Ins and other panels to submit commands, and reports operations that need to be retried.
+- Reduces repeated mesh-route discovery and material preparation when loading modded squad members. EFF follows game requests and preserves mesh matching for story prefabs.
+- Fixes custom cloth chains that fail to move on character detail pages while preserving their behavior in the world.
+- The Blender continuous update preserves author GUI settings when re-exporting a mod and imports source packages that lack optional cloth data. AnimeStudio can export selected Endfield meshes with their source prefabs for Blender.
+
+Download `EFF_v2.0.18_dll.zip` for Windows x64. Existing Format 3 mods remain compatible.
+
+# EFF v2.0.17
+
+- The Ins panel now has an editable numeric field next to each slider. Sliders exposed from Blender use the range set by the mod author.
+- Material controls apply immediately as you drag a slider or enter a value, without pressing F10. Authors can expose a single color or vector component, such as `_BaseColor` alpha, while preserving the other components.
+- The Blender EFF sidebar adds a Material Parameters panel for viewing, adding, editing, and removing exposed material controls.
+
+Download `EFF_v2.0.17_dll.zip` for Windows x64. Existing Format 3 mods remain compatible. Authors can get the updated Blender exporter through the `continuous` channel.
+
+# EFF v2.0.16
+
+- Resolves Format 3 mesh and material references against the current game manifest. A game update can move those assets to different Bundles without requiring authors to export their mods again, as long as the assets keep their logical identities.
+- Fixes missing and purple materials by queuing authored Material and Texture dependencies through the game's own loader before the matched prefab is assembled.
+- Supports the current game's extended Bundle directory entries. Unrecognized storage formats leave the affected game request intact and log the reason.
+- F10 resumes deferred refreshes soon after the game releases a retained prefab. Startup and reload continue to read mod payloads only when a game request matches.
+- Blender splits multi-material meshes into compact Parts and preserves skin weights and shape keys. Existing Format 3 packages can still be used. Export again to get the smaller mesh resources.
+
+Download `EFF_v2.0.16_dll.zip` for Windows x64. The Blender exporter update is available through the `continuous` channel.
+
 # EFF v2.0.15
 
 - Plays authored bone animation on additional bones and supports live rotation retargeting from the game's animated skeleton. Shape, material and bone channels can share one action.
