@@ -1,19 +1,9 @@
-# EFF-HotFix: Endfield Resource Replacement Framework (Reload Hotfix)
+# EFF: Endfield resource replacement framework
 
 [中文](README.md)
 
-> [!IMPORTANT]
-> Built upon upstream [ssice-a/EFF](https://github.com/ssice-a/EFF) `v2.0.12`, this fork fixes severe mesh distortion and reload failures when toggling or hot-reloading Mods in-game via `F10` (or custom `reload` hotkeys).
-
-## HotFix Changes (v2.0.12-hotfix.2)
-
-- **Fix ~38s Scene-Loading Freeze**: Fixed standalone `.asset` Mesh targets (e.g. character LOD0 `.asset` assets) missing `EiemDemandLogicalAssetLookup` / `DemandLoadingProbe::Current()` stem matching and falsely accumulating in `state->unresolved`, which previously triggered repeated `SharedInputs` scans on every asset load; also replaced hot-path `IsBadReadPtr` / `IsBadWritePtr` calls with zero-exception canonical pointer checks and switched logging to 64KB buffered periodic flushes.
-- **Eliminate ~2s Team-Switch Character Stall**: `EiemNativeRandomAccess` now keeps immutable in-RAM snapshots for frozen author files (`<= 32 MB`) instead of writing synchronous `%TEMP%` snapshot files, pre-filters `pathId`/`classId` via `AssetsFiltered` before LZ4 block decompression, and caches `m_Container` indices; `EiemNativeSpliceView` coalesces adjacent uncompressed archive blocks to eliminate ~1,500 tiny `4B`/`16B` splice chunks.
-- **Fix `0 → 1` and `1 → 0 → 1` Hot-Reload Mesh Distortion**: Extended `DemandGenerationReload::Affected()` to match target vanilla source Mesh names (stripping `(Instance)` / `(Clone)` suffixes), ensuring already-instantiated world characters, UI preview models, and cached Prefabs properly rebuild and rebind skeletons when enabling a Mod after launching without Mods (`0 → 1`) or re-enabling after disabling (`1 → 0 → 1`).
-- **Fix Native `AssetBundle` (`CAB-*`) Collisions on Reload**: Drains idle reverse-dependent proxies in `BundleWaitUnloadState` and safely retires loaded native source `BundleProxy` / `AssetBundle` containers before submitting `versionedRoot` bundles, while unloading synthetic `CAB` identities on `1 → 0` passthrough loads.
-- **Compiler Portability**: Added dual MSVC and Clang / Zig C++ toolchain compatibility.
-
----
+> [!NOTE]
+> This repository is the EFF build maintained by [QAQ-Revival](https://github.com/QAQ-Revival/QAQ-Revival). It keeps merging upstream [ssice-a/EFF](https://github.com/ssice-a/EFF) and is installed and updated by the QAQ-Revival manager. The text below is upstream's; the differences are listed under [QAQR build](#qaqr-build).
 
 AnimeStudio exports source assets and templates. Blender creates and compiles each independent Mod. EFF applies the compiled rules before the game creates resources and uses the game's model lifecycle for reloads.
 
@@ -83,6 +73,17 @@ Complete original bundles are not saved in the Mod. Format 3 stores authored res
 Current implementation, automated regressions, local installation and in-game acceptance are tracked separately in [implementation status](docs/format3-transition-status.md) and [architecture repairs](docs/architecture-repairs-20261112.md). Manager ships its installation and migration dependencies; users do not need to install Blender or an unpacker. Legacy migration still needs its compatible toolset.
 
 Game F10 reload, software update lookup/download and installation after exit are separate paths. See [game reload testing](docs/hot-reload-testing.md) and [software update diagnosis](docs/software-update-audit-20261112.md). Cross-scene behavior, long-lived resource retirement, GPU/active-animation costs and effect combinations require separate in-game validation; historical timing samples do not describe every current scene.
+
+## QAQR build
+
+The version is `<upstream version>.N`, where N counts the non-merge commits this repository carries on top of upstream. It is the fourth part of the `eff.dll` version resource, for example `2.0.21.10`. Differences from upstream:
+
+- **External installation**: `eff.dll` reads and writes its settings, log, cache and Mods relative to its own directory: `eff.ini`, `eff_ui.ini`, `eff_appearance.ini`, `eff_log.txt`, `.eff-cache/` and `Mods/`. The QAQ-Revival manager installs EFF under its own `data\EFF`, and `EFFLoader.exe` loads it after the game starts, so no files go into the game directory. Where the text above says `plugin/eff.ini` and `plugin/mods/`, this installation uses `data\EFF\eff.ini` and `data\EFF\Mods\`.
+- **On-demand loading** (the parts of a community fix by BakaMai that upstream has not adopted):
+  - A standalone `.asset` target whose file name matches its Mesh counts as located once its path is found, without a search through each bundle.
+  - Before a replacement bundle is submitted, and before a load falls back to the original bundle, EFF unloads the bundle it loaded under the same name, so Unity does not reject a duplicate `CAB-*`.
+  - Adjacent uncompressed blocks are merged when a replacement bundle is spliced, a lookup by name reads Mesh entries only, and the readback check for a Mesh is not repeated for the same bundle.
+- **Build**: `qaqr/build.cjs` runs `build.bat` and writes the component package the manager uses; `EFF_VERSION_REVISION` sets the fourth part of the version. The three author tool submodules are marked `update = none` and are not checked out.
 
 ## Credits and license
 

@@ -1,19 +1,9 @@
-# EFF-HotFix：终末地资源替换框架（Reload 热修版）
+# EFF：终末地资源替换框架
 
 [English](README_EN.md)
 
-> [!IMPORTANT]
-> 本仓库基于官方 [ssice-a/EFF](https://github.com/ssice-a/EFF) `v2.0.12` 构建，专门修复游戏内按 `F10`（或自定义 `reload` 热键）动态开关 / 热重载 Mod 时的模型拉丝崩坏与失效问题。
-
-## HotFix 修复内容（v2.0.12-hotfix.2）
-
-- **修复进场景长时间卡顿（`~38s → 0s`）**：修复 `EiemDemandLogicalAssetLookup` 与 `DemandLoadingProbe::Current()` 对独立 `.asset` 网格（如角色 LOD0 `.asset`）漏匹配导致被误记入 `state->unresolved`、进而在每次资源加载时反复全表扫描 `SharedInputs` 的问题；同时将热路径中的 `IsBadReadPtr` / `IsBadWritePtr` 替换为零异常开销的用户态指针校验，并将日志改为 64KB 缓冲定时刷盘。
-- **消除编队切换角色停顿（`~2s → 秒切`）**：`EiemNativeRandomAccess` 对 `<= 32 MB` 的冻结作者资源采用内存只读快照替代 `%TEMP%` 同步写盘，新增 `AssetsFiltered` 预过滤 `pathId`/`classId` 以跳过无关 LZ4 块解压并缓存容器 `m_Container` 索引；`EiemNativeSpliceView` 自动合并归档中相邻未压缩碎片块（消除千余次 `4B`/`16B` 碎片流切分）。
-- **修复 `0 → 1` 与 `1 → 0 → 1` 热重载模型变形**：补齐 `DemandGenerationReload::Affected()` 对目标角色原版 Mesh 名称（兼容 `(Instance)` / `(Clone)` 实例后缀）的匹配逻辑，解决「未开 Mod 进游戏后再开启 Mod 按 Reload」以及「关闭 Mod 后再次开启」时，场上角色、UI 展示模型与缓存 Prefab 未触发完整重建与骨骼重绑导致的网格拉丝崩坏问题。
-- **修复原生 `AssetBundle` (`CAB-*`) 重名冲突**：在提交 `versionedRoot` 替换包前，自动排空处于 `BundleWaitUnloadState` 的空闲反向依赖代理并安全卸载已驻留的同名原生源包；同时在 `1 → 0` 切回原版直通加载时自动释放合成 `CAB` 身份，杜绝因 Unity 拒绝加载同名 `CAB-*` 而回退旧网格。
-- **双工具链编译兼容**：补充 MSVC 与 Clang / Zig C++ 双编译器兼容支持。
-
----
+> [!NOTE]
+> 本仓库是 [QAQ-Revival](https://github.com/QAQ-Revival/QAQ-Revival) 维护的 EFF 修复版，持续合并上游 [ssice-a/EFF](https://github.com/ssice-a/EFF)，由 QAQ-Revival 管理器安装和更新。下文为上游说明，与上游的差别见 [QAQR 修复版](#qaqr-修复版)。
 
 EFF 在《明日方舟：终末地》创建资源和实例前应用 Mod。AnimeStudio 导出来源，Blender 制作并编译独立 Mod，EFF DLL 读取结果并完成游戏内加载与热重载。
 
@@ -103,6 +93,17 @@ mod_texture_max_size=0
 当前实现、自动回归、本机部署和游戏验收分别记录在[实现状态](docs/format3-transition-status.md)与[架构修复](docs/architecture-repairs-20261112.md)。Manager 已包含安装与迁移链路；玩家无需另装 Blender 或解包器，旧格式迁移仍需兼容工具集。
 
 游戏 F10、软件更新下载和退出后安装是不同链路。当前回归入口与实机场景矩阵见[热重载测试](docs/hot-reload-testing.md)，软件检查/安装故障见[更新诊断](docs/software-update-audit-20261112.md)。实机跨场景、长时资源退休、GPU/活跃动画成本及全部特效组合仍需分别验收，历史单次耗时不代表当前所有场景。
+
+## QAQR 修复版
+
+版本号为“上游版本.N”，N 是本仓库在上游之上的非合并提交数，写在 `eff.dll` 版本资源的第四段（如 `2.0.21.10`）。与上游的差别：
+
+- **外置安装**：`eff.dll` 读写的设置、日志、缓存和 Mod 都相对它自身所在的目录，即 `eff.ini`、`eff_ui.ini`、`eff_appearance.ini`、`eff_log.txt`、`.eff-cache/` 和 `Mods/`。QAQ-Revival 管理器把 EFF 装在自己的 `data\EFF` 下，由 `EFFLoader.exe` 在游戏启动后载入，不需要把文件放进游戏目录；上文的 `plugin/eff.ini`、`plugin/mods/` 在这种安装下对应 `data\EFF\eff.ini`、`data\EFF\Mods\`。
+- **按需加载**（社区修复中上游尚未采用的部分，原作者 BakaMai）：
+  - 文件名与 Mesh 同名的独立 `.asset` 目标按路径命中后直接视为已定位，不再触发逐包查找。
+  - 提交替换包前，以及回退到原始包加载前，先卸载 EFF 已载入的同名包，避免 `CAB-*` 重名被 Unity 拒绝。
+  - 拼接替换包时合并相邻的未压缩块；按名称查找目标时只读取 Mesh 条目；同一个包对同一 Mesh 的回读校验不重复执行。
+- **构建**：`qaqr/build.cjs` 调用 `build.bat` 并打出管理器使用的组件包，`EFF_VERSION_REVISION` 设定版本第四段。三个作者工具子模块标为 `update = none`，构建时不检出。
 
 ## 致谢与许可
 
