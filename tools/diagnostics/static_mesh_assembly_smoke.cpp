@@ -205,17 +205,62 @@ int main(){try{
  skin.objects.at(13)={skin.types.size()-1,EmptyValue(skin.types.back(),0)};
  skin.Pointer(13,"m_GameObject",10);skin.Pointer(13,"m_Mesh",100);skin.Pointer(13,"m_RootBone",11);
  skin.List(13,"m_Bones",{11});skin.List(13,"m_Materials",{200});
+ auto& originalBox=Child(skin.T(13),skin.V(13),"m_AABB");
+ SetVector(skin.T(13),Child(skin.T(13),originalBox,"m_Center"),{0,1,1});
+ SetVector(skin.T(13),Child(skin.T(13),originalBox,"m_Extent"),{2,1,3});
  skin.Pointer(12,"m_Mesh",102);skin.Pointer(22,"m_Mesh",102);skin.Add(102,5);
  auto skinnedPackage=p;skinnedPackage.meshes["M"].bones={""};
  RendererBoundsCache skinBounds;skinBounds.values.emplace(std::make_tuple(std::string("mesh"),size_t(0),AffineIdentity()),
   std::make_pair(Vector3{0,0,0},Vector3{1,1,1}));
- auto buildSkin=[&](){auto input=skin.BytesOf();RendererMemberBuilder builder(input,skin.cab,skinnedPackage,assets,parts);
-  builder.SetBoundsCache(skinBounds);return builder.Build();};
+ const std::map<std::string,EiemMeshBindingMetadata::Mesh> preparedBounds{{"mesh",{{0},{{{0,0,0},{1,1,1}}}}}};
+ auto buildSkin=[&](bool prepared=false){auto input=skin.BytesOf();RendererMemberBuilder builder(input,skin.cab,skinnedPackage,assets,parts);
+  if(prepared)builder.SetAuthorMetadata(preparedBounds);else builder.SetBoundsCache(skinBounds);
+  return builder.Build();};
  auto emptySkin=buildSkin();Require(emptySkin.matches==1&&emptySkin.parts.size()==2,"null optional skinning root prevented skinned assembly");
  auto emptyLayout=ParseSerialized(emptySkin.bytes);
+ const auto checkBounds=[](const Type& type,const Value& renderer,Vector3 center,Vector3 extent){
+  const auto& aabb=Child(type,renderer,"m_AABB");
+  Require(ReadVector(type,Child(type,aabb,"m_Center"))==center&&ReadVector(type,Child(type,aabb,"m_Extent"))==extent,
+          "Renderer culling bounds differ");
+ };
  for(const auto& part:emptySkin.parts){const auto& t=emptyLayout.types.at(emptyLayout.objects.at(part.renderer).type);
   auto value=ObjectValue(emptySkin.bytes,emptyLayout,part.renderer);
-  Require(NullableReference(t,Child(t,value,"m_SkinningRoot"),emptyLayout,skin.cab).second==0,"null native skinning root was synthesized");}
+  Require(NullableReference(t,Child(t,value,"m_SkinningRoot"),emptyLayout,skin.cab).second==0,"null native skinning root was synthesized");
+  checkBounds(t,value,{0,0.5,1},{2,1.5,3});}
+ Require(buildSkin(true).bytes==emptySkin.bytes,"cached author bounds changed split Renderer assembly");
+ SetInteger(skin.T(13),Child(skin.T(13),skin.V(13),"m_DirtyAABB"),1);
+ const auto dirtySkin=buildSkin();
+ const auto dirtyLayout=ParseSerialized(dirtySkin.bytes);
+ for(const auto& part:dirtySkin.parts)
+  checkBounds(skin.T(13),ObjectValue(dirtySkin.bytes,dirtyLayout,part.renderer),{0,0,0},{1,1,1});
+ SetInteger(skin.T(13),Child(skin.T(13),skin.V(13),"m_DirtyAABB"),0);
+ std::cout<<"PASS split skin culling bounds: native animation range, authored range, and dirty source fallback\n";
+ auto addonPackage=skinnedPackage;
+ addonPackage.rules["R"].parts={"Q"};
+ addonPackage.parts["Q"].additive=true;
+ const auto sourceSkin=skin.BytesOf();
+ RendererMemberBuilder addonBuilder(sourceSkin,skin.cab,addonPackage,assets,parts);
+ RendererBoundsCache addonBounds;
+ addonBounds.values=skinBounds.values;
+ addonBuilder.SetBoundsCache(addonBounds);
+ auto addon=addonBuilder.Build();
+ Require(addon.parts.size()==1&&addon.parts.front().renderer!=13,"additive skin replaced the source Renderer");
+ auto addonLayout=ParseSerialized(addon.bytes);
+ Require(EncodeValue(skin.T(13),ObjectValue(addon.bytes,addonLayout,13))==EncodeValue(skin.T(13),skin.V(13)),
+         "additive skin changed native Renderer, material, palette or shape weights");
+ checkBounds(skin.T(13),ObjectValue(addon.bytes,addonLayout,addon.parts.front().renderer),{0,0,0},{1,1,1});
+ EiemRenderAssemblyDescription::Graph addonGraph(addon.bytes,skin.cab,10);
+ Require(addonGraph.Mesh(addon.parts.front().renderer)==NativeReference{skin.cab,101},
+         "additive Renderer did not use its separate Mesh");
+ const auto addonMarker=RuntimePartName(addonPackage,"Q",target);
+ auto addonDescription=EiemRenderAssemblyDescription::Build(sourceSkin,addon.bytes,skin.cab,10,
+     addonPackage,assets,{{{skin.cab,101},addonMarker}});
+ auto originalSkin=std::find_if(addonDescription.sources.begin(),addonDescription.sources.end(),
+     [](const auto& source){return source.id==13;});
+ Require(originalSkin!=addonDescription.sources.end()&&originalSkin->targets.size()==2&&
+         !originalSkin->targets[0].extension&&originalSkin->targets[0].marker.empty()&&
+         originalSkin->targets[1].extension&&originalSkin->targets[1].marker==addonMarker,
+         "reload description omitted the first additive Part or marked the native Renderer");
  skin.Pointer(13,"m_SkinningRoot",11);auto explicitSkin=buildSkin();auto explicitLayout=ParseSerialized(explicitSkin.bytes);
  for(const auto& part:explicitSkin.parts){const auto& t=explicitLayout.types.at(explicitLayout.objects.at(part.renderer).type);
   auto value=ObjectValue(explicitSkin.bytes,explicitLayout,part.renderer);
@@ -239,10 +284,16 @@ int main(){try{
  Require(g.Pointer(13,"m_AdditionalVertexStreams")==0&&g.Pointer(13,"m_StaticBatchRoot")==0&&Integer(Child(g.Schema(13),Child(g.Schema(13),g.Tree(13),"m_StaticBatchInfo"),"subMeshCount"))==0,"static donor batch/vertex stream survived geometry replacement");
  auto next=ParseSerialized(built.bytes);for(const auto& part:built.parts){auto renderer=ObjectValue(built.bytes,next,part.renderer);auto ref=NullableReference(next.types[next.objects.at(part.renderer).type],ConstArray(next.types[next.objects.at(part.renderer).type],Child(next.types[next.objects.at(part.renderer).type],renderer,"m_Materials")).children[0],next,f.cab);Require(ref==NativeReference{f.cab,part.material},"static material clone binding differs");}
  std::map<NativeReference,std::string> markers{{{f.cab,100},"first"},{{f.cab,101},"second"}};auto d=EiemRenderAssemblyDescription::Build(before,built.bytes,f.cab,10,p,assets,markers);Require(d.sources.size()==1&&d.sources[0].targets.size()==2&&d.lods[0].levels[0].renderers.size()==2&&d.helpers[0].renderers.size()==2,"static descriptor/helper/LOD expansion missing");
- p.rules["R"].skip=true;auto hidden=RendererMemberBuilder(before,f.cab,p,assets,parts).Build();Require(hidden.skipped==2&&hidden.addedObjects==0,"static skip did not preserve native objects");
+ p.rules["R"].skip=true;p.rules["R"].parts.clear();auto hidden=RendererMemberBuilder(before,f.cab,p,assets,parts).Build();Require(hidden.skipped==2&&hidden.addedObjects==0,"static skip did not preserve native objects");
  EiemRenderAssemblyDescription::Graph hiddenGraph(hidden.bytes,f.cab,10);Require(!hiddenGraph.Enabled(13),"handling=skip did not serialize m_Enabled=0");
  auto skip=EiemRenderAssemblyDescription::Build(before,hidden.bytes,f.cab,10,p,assets,{});Require(skip.sources[0].targets.empty()&&skip.lods[0].levels[0].renderers.empty(),"static zero-part list mapping wrong");
- p.rules["R"].skip=false;p.meshes["M"].bones={"fake"};Rejected([&]{RendererMemberBuilder(before,f.cab,p,assets,parts).Build();});p.meshes["M"].bones.clear();p.meshes["M"].shapes={"shape"};Rejected([&]{RendererMemberBuilder(before,f.cab,p,assets,parts).Build();});p.meshes["M"].shapes.clear();
+ p.rules["R"].parts={"P"};p.parts["P"].additive=true;
+ auto attached=RendererMemberBuilder(before,f.cab,p,assets,parts).Build();
+ Require(attached.skipped==2&&attached.parts.size()==2,"static skip lost additive Parts");
+ EiemRenderAssemblyDescription::Graph attachedGraph(attached.bytes,f.cab,10);
+ auto attachedChildren=attachedGraph.RendererChildren(13);
+ Require(!attachedGraph.Enabled(13)&&attachedChildren.size()==1&&attachedGraph.Enabled(attachedChildren[0]),"static skip did not retain the enabled additive Renderer");
+ p.rules["R"].skip=false;p.parts["P"].additive=false;p.rules["R"].parts={"P","Q"};p.meshes["M"].bones={"fake"};Rejected([&]{RendererMemberBuilder(before,f.cab,p,assets,parts).Build();});p.meshes["M"].bones.clear();p.meshes["M"].shapes={"shape"};Rejected([&]{RendererMemberBuilder(before,f.cab,p,assets,parts).Build();});p.meshes["M"].shapes.clear();
  p.rules["R"].parts={"P"};auto one=RendererMemberBuilder(before,f.cab,p,assets,parts).Build();Require(one.matches==2&&one.addedObjects==0&&one.parts.size()==2,"static one-to-one added unnecessary objects");
  auto untouched=p;untouched.targetIndex.clear();Require(RendererMemberBuilder(before,f.cab,untouched,assets,parts).Build().bytes==before,"unspecified static Mesh changed");
  f.types.push_back(Schema(137,{Ref("m_GameObject"),Ref("m_Mesh"),Arr("m_Bones",Ref("data")),Ref("m_RootBone"),Ref("m_SkinningRoot")}));f.Add(16,f.types.size()-1);f.Pointer(16,"m_GameObject",10);f.Pointer(16,"m_Mesh",102);f.Add(102,5);f.List(10,"m_Component",{16},"component");auto mixedBefore=f.BytesOf();EiemRenderAssemblyDescription::Graph mixed(mixedBefore,f.cab,10);Require(mixed.At(16).component==0&&mixed.At(13).component==1,"mixed Renderer node changed legacy SMR address");

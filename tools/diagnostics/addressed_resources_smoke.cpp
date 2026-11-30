@@ -3,6 +3,8 @@
 #include "../../src/eiem_addressed_resource_update.h"
 #include "../../src/eiem_author_texture_bundle.h"
 #include "../../src/eiem_demand_author_resources.h"
+#include "../../src/eiem_demand_texture_build.h"
+#include "../../src/eiem_native_generation_identity.h"
 #include <fstream>
 
 namespace AddressedTest {
@@ -38,7 +40,7 @@ Value MeshValue(const Type& type){
 Type MaterialType(){return Schema(21,{{"string","m_Name",{}},{"float","m_Custom",{}},{"SavedProperties","m_SavedProperties",{Arr("m_TexEnvs",{"TexEnvPair","data",{{"string","first",{}},{"TexEnv","second",{Ref("m_Texture")}}}})}}});}
 Type TextureType(){return Schema(28,{{"string","m_Name",{}},Arr("m_PlatformBlob",{"UInt8","data",{}}),{"TypelessData","image data",{}},{"int","m_ImageCount",{}},{"int","m_TextureDimension",{}},
  {"StreamingInfo","m_StreamData",{{"UInt64","offset",{}},{"UInt32","size",{}},{"string","path",{}}}},
- {"int","m_Width",{}},{"int","m_Height",{}},{"int","m_CompleteImageSize",{}},{"int","m_MipsStripped",{}},{"int","m_TextureFormat",{}},{"int","m_MipCount",{}},{"bool","m_IsPreProcessed",{}},{"bool","m_StreamingMipmaps",{}},{"int","m_ColorSpace",{}},
+ {"int","m_Width",{}},{"int","m_Height",{}},{"int","m_CompleteImageSize",{}},{"int","m_MipsStripped",{}},{"int","m_TextureFormat",{}},{"int","m_MipCount",{}},{"bool","m_IsPreProcessed",{}},{"bool","m_IsReadable",{}},{"bool","m_StreamingMipmaps",{}},{"int","m_StreamingMipmapsPriority",{}},{"int","m_ColorSpace",{}},
  {"TextureSettings","m_TextureSettings",{{"int","m_FilterMode",{}},{"int","m_Aniso",{}},{"float","m_MipBias",{}},{"int","m_WrapU",{}},{"int","m_WrapV",{}},{"int","m_WrapW",{}}}}});}
 struct Setup {
  Fixture fixture;Package package;AssetIndex assets;Bytes pristine;std::vector<BuiltMeshPart> parts;MeshSchemaIndex schemas;
@@ -137,6 +139,41 @@ void DuplicateGeneratedContexts(){
  Require(Decode(duplicate.resourceBindingBytes,setup.package).ranges==bindings.ranges,"duplicate native consumers changed resource dependency ranges");
  std::cout<<"PASS duplicate generated contexts: shared bounds across native inputs retain one deterministic payload\n";
 }
+void SplitBoundsReplay(){
+ Setup setup;
+ setup.package.rules["R"].parts.push_back("Q");
+ setup.package.parts["Q"]=setup.package.parts.at("P");
+ setup.parts.push_back(setup.parts.front());
+ setup.parts.back().part="Q";
+ for(int64_t id:{13,23}){
+  const auto& type=setup.fixture.T(id);
+  auto& aabb=Child(type,setup.fixture.V(id),"m_AABB");
+  SetVector(type,Child(type,aabb,"m_Center"),{double(id),0,0});
+  SetVector(type,Child(type,aabb,"m_Extent"),{2,3,4});
+ }
+ setup.pristine=setup.fixture.BytesOf();
+ auto artifact=setup.Compiled(setup.Full(setup.package));
+ const auto resource=setup.package.meshes.at("M").resource;
+ auto next=setup.package;
+ next.resources[resource]=Repack(*next.resources.at(resource),[&](auto& blocks){
+  const auto& type=setup.fixture.T(100);
+  auto field=DecodeValue(type,Child(type,setup.fixture.V(100),"m_VertexData").node,blocks.at("m_VertexData"));
+  const float x=-5;
+  memcpy(Child(type,field,"m_DataSize").raw.data()+16,&x,sizeof(x));
+  blocks.at("m_VertexData")=EncodeValue(type,field);
+ });
+ auto update=Rebind(artifact,next);
+ Require(update.compatible&&std::count_if(update.generated.begin(),update.generated.end(),
+          [](const auto& name){return name.rfind("@bounds:",0)==0;})==2,
+          "distinct native Renderer boxes shared one incremental bounds record");
+ Bindings rebuilt;
+ Capture(rebuilt,setup.Full(next));
+ Require(rebuilt.generated.size()==2,"full rebuild lost a native Renderer box");
+ for(const auto& [name,bytes]:rebuilt.generated)
+  Require(update.generated.count(name)&&artifact.preparedFrames.at(name)==bytes,
+          "incremental culling bounds differ from complete rebuild");
+ std::cout<<"PASS split skin culling bounds: incremental Mesh updates retain each original Renderer box\n";
+}
 void TextureDdsResize(){
  namespace TextureBundle=EiemAuthorTextureBundle;
  namespace File=EiemAuthorResourceFile;namespace Demand=EiemDemandAuthorResources;
@@ -156,8 +193,13 @@ void TextureDdsResize(){
    scaffoldAssets.front().asset==setup.package.id+"/T"&&
    scaffoldAssets.front().cab==scaffoldMember.name,
    "Texture scaffold must preserve its source logical path and use its generated Mod identity");
- auto output=std::filesystem::temp_directory_path()/"eff-texture-dds-resize-smoke";
- std::filesystem::remove_all(output);std::filesystem::create_directories(output/"textures");
+ const auto output=std::filesystem::current_path()/"bin"/"resource-pack"/
+   ("dds-resize-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+ Require(std::filesystem::create_directories(output/"textures"),"could not create DDS resize fixture directory");
+ struct Cleanup {
+  std::filesystem::path root;
+  ~Cleanup(){std::error_code ignored;std::filesystem::remove_all(root,ignored);}
+ } cleanup{output};
  auto save=[](const std::filesystem::path& path,const Bytes& bytes){
   std::ofstream file(path,std::ios::binary|std::ios::trunc);Require(bool(file),"Texture smoke output open failed");
   file.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));Require(bool(file),"Texture smoke output write failed");};
@@ -182,13 +224,171 @@ void TextureDdsResize(){
    Integer(Child(type,sampling,"m_FilterMode"))==2&&Integer(Child(type,sampling,"m_WrapU"))==1&&
    Integer(Child(type,sampling,"m_Aniso"))==8,
    "Format 3 DDS/settings did not update the native Texture2D fields");
- std::filesystem::remove_all(output);
  std::cout<<"PASS Format 3 Texture scaffold accepts resized DDS and rewrites native Texture2D fields/pixels\n";
+}
+void TextureStreamingLayout(){
+ namespace Dds=EiemDdsTexture;
+ namespace Demand=EiemDemandAuthorResources;
+ namespace Random=EiemNativeRandomAccess;
+ namespace Generation=EiemNativeGenerationIdentity;
+ const auto root=std::filesystem::current_path()/"bin"/"resource-pack"/
+   ("dds-stream-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+ Require(std::filesystem::create_directory(root),"could not create DDS streaming fixture directory");
+ struct Cleanup {
+  std::filesystem::path root;
+  std::filesystem::path previousSnapshotDirectory;
+  ~Cleanup(){Random::snapshotDirectory=std::move(previousSnapshotDirectory);
+   std::error_code ignored;std::filesystem::remove_all(root,ignored);}
+ } cleanup{root,Random::snapshotDirectory};
+ Random::snapshotDirectory=root/"snapshots";
+ Setup setup;
+ const auto& type=setup.fixture.T(400);
+ auto& donorTexture=setup.fixture.V(400);
+ SetInteger(type,Child(type,donorTexture,"m_StreamingMipmapsPriority"),3);
+ struct Case {unsigned format,mips,cap;bool sourceStream,readable,expectedStream;};
+ for(const Case& test:std::vector<Case>{{25,5,0,true,false,true},{27,5,8,true,false,true},
+     {25,1,0,true,false,false},{25,3,0,true,false,false},{4,5,0,true,false,false},
+     {25,5,0,false,false,false},{25,5,0,true,true,false}}){
+  SetInteger(type,Child(type,donorTexture,"m_StreamingMipmaps"),test.sourceStream);
+  SetInteger(type,Child(type,donorTexture,"m_IsReadable"),test.readable);
+  auto donor=EndfieldInput::Encode(EiemAuthorMeshBundle::EnvelopeHeader(),
+    {{setup.fixture.cab,4,setup.fixture.BytesOf()}, {setup.fixture.cab+".resS",0,Bytes(4,0xCD)}});
+  Random::ReadRange read=[&](size_t at,unsigned char* out,size_t size){memcpy(out,donor.data()+at,size);};
+  Random::Reader reader(donor.size(),read);
+  auto layout=reader.Layout(reader.directory.members.front());
+  auto dds=Dds::Header(16,16,test.mips,test.format,true);
+  const auto originalBytes=Dds::MipBytes(16,16,test.mips,test.format);
+  Bytes payload(originalBytes);
+  for(size_t i=0;i<payload.size();++i)payload[i]=static_cast<unsigned char>(i*11+17);
+  dds.insert(dds.end(),payload.begin(),payload.end());
+  Demand::D::TextureAsset declaration;
+  declaration.id="TextureStreaming";declaration.ddsFile="texture.dds";
+  {std::ofstream file(root/"texture.dds",std::ios::binary|std::ios::trunc);
+   file.write(reinterpret_cast<const char*>(dds.data()),std::streamsize(dds.size()));
+   Require(bool(file),"could not write streaming DDS fixture");}
+  const auto author=Demand::OpenTexture(root,declaration,{},test.cap);
+  const auto native=EiemDemandTextureBuild::Build(*author,reader,0,layout,400,read);
+  const auto repeated=EiemDemandTextureBuild::Build(*author,reader,0,layout,400,read);
+  Require(repeated->cab==native->cab,"unchanged Texture gets a different generated identity");
+  const auto names=Generation::Collect(12,{native->input});
+  const auto isolated=Generation::Isolate(native->input,names);
+  for(const auto& view:{native->input,isolated}){
+   Bytes bytes(view->Size());Require(view->ReadAt(0,bytes.data(),bytes.size())==bytes.size(),"Texture archive read truncated");
+   const auto bundle=EndfieldInput::Decode(bytes);
+   Require(bundle.members.size()==(test.expectedStream?2:1),"Texture archive has the wrong resource members");
+   const auto& member=bundle.members.front();
+   const auto emittedLayout=ParseSerialized(member.bytes);
+   const auto& textureType=emittedLayout.types.at(emittedLayout.objects.at(native->id).type);
+   const auto texture=ObjectValue(member.bytes,emittedLayout,native->id);
+   const auto& stream=Child(textureType,texture,"m_StreamData");
+   const auto& path=Child(textureType,stream,"path").raw;
+   const auto& inlinePixels=Child(textureType,texture,"image data").raw;
+   const auto effective=Dds::LimitSize(Dds::Parse(dds,dds.size()),test.cap);
+   const Bytes expected(dds.begin()+effective.offset,dds.end());
+   Require((Integer(Child(textureType,texture,"m_StreamingMipmaps"))!=0)==test.expectedStream&&
+     Integer(Child(textureType,texture,"m_StreamingMipmapsPriority"))==3&&
+     Integer(Child(textureType,texture,"m_CompleteImageSize"))==expected.size()&&
+     Integer(Child(textureType,texture,"m_Width"))==effective.width&&
+     Integer(Child(textureType,texture,"m_MipCount"))==effective.mips&&
+     Integer(Child(textureType,stream,"offset"))==0,"Texture streaming metadata differs");
+   if(test.expectedStream){
+    const auto& pixels=bundle.members.at(1);
+    Require(inlinePixels.empty()&&pixels.name==member.name+".resS"&&
+      Text(path.data(),path.size())=="archive:/"+member.name+"/"+pixels.name&&
+      Integer(Child(textureType,stream,"size"))==expected.size()&&pixels.bytes==expected,
+      "Texture stream does not address the selected DDS pixels");
+   }else Require(inlinePixels==expected&&path.empty()&&!Integer(Child(textureType,stream,"size")),
+     "fallback Texture does not preserve the inline DDS layout");
+  }
+ }
+ std::cout<<"PASS BC7/BC5 streaming DDS members, mip cap, generation remap and inline fallback\n";
+}
+void TextureMipCapVariants(){
+ namespace Demand=EiemDemandAuthorResources;
+ namespace Dds=EiemDdsTexture;
+ namespace Random=EiemNativeRandomAccess;
+ Setup setup;
+ auto donor=EndfieldInput::Encode(EiemAuthorMeshBundle::EnvelopeHeader(),{{setup.fixture.cab,4,setup.pristine}});
+ Random::ReadRange read=[&](size_t at,unsigned char* out,size_t size){memcpy(out,donor.data()+at,size);};
+ Random::Reader reader(donor.size(),read);
+ const auto& member=reader.directory.members.at(0);
+ const auto layout=reader.Layout(member);
+ const auto root=std::filesystem::current_path()/"bin"/"resource-pack"/
+   ("dds-variants-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+ Require(std::filesystem::create_directory(root),"could not create DDS fixture directory");
+ struct Cleanup {
+  std::filesystem::path root;
+  ~Cleanup(){std::error_code ignored;std::filesystem::remove_all(root,ignored);}
+ } cleanup{root};
+ const auto formerSnapshotDirectory=Random::snapshotDirectory;
+ struct RestoreSnapshotDirectory {
+  std::filesystem::path path;
+  ~RestoreSnapshotDirectory(){Random::snapshotDirectory=std::move(path);}
+ } restore{formerSnapshotDirectory};
+ Random::snapshotDirectory=root/"snapshots";
+
+ constexpr unsigned originalSize=8192, cappedSize=4096, mips=14, format=25;
+ const auto originalBytes=Dds::MipBytes(originalSize,originalSize,mips,format);
+ const auto cappedBytes=Dds::MipBytes(cappedSize,cappedSize,mips-1,format);
+ std::set<std::string> nativeCabs;
+ size_t fullTotal=0,cappedTotal=0;
+ for(unsigned variant=0;variant<3;++variant){
+  Demand::D::TextureAsset declaration;
+  declaration.id="TextureColor"+std::to_string(variant);
+  declaration.ddsFile=declaration.id+".dds";
+  const auto path=root/declaration.ddsFile;
+  const auto header=Dds::Header(originalSize,originalSize,mips,format,false);
+  const unsigned char firstRetained=static_cast<unsigned char>(0x40+variant);
+  const unsigned char lastRetained=static_cast<unsigned char>(0x60+variant);
+  {
+   std::ofstream file(path,std::ios::binary|std::ios::trunc);
+   file.write(reinterpret_cast<const char*>(header.data()),header.size());
+   file.put(char(0x12));
+   file.seekp(header.size()+originalBytes-cappedBytes);
+   file.put(char(firstRetained));
+   file.seekp(header.size()+originalBytes-1);
+   file.put(char(lastRetained));
+   file.close();
+   Require(bool(file),"could not write large DDS fixture");
+  }
+  for(unsigned limit:{0u,cappedSize}){
+   const auto author=Demand::OpenTexture(root,declaration,{},limit);
+   const auto native=EiemDemandTextureBuild::Build(*author,reader,0,layout,400,read);
+   Require(nativeCabs.insert(native->cab).second,"texture variant or mip limit reused an incompatible CAB");
+   Random::Reader emitted(native->input->Size(),[&](size_t at,unsigned char* out,size_t size){
+    Require(native->input->ReadAt(at,out,size)==size,"native DDS fixture read truncated");
+   });
+   const auto& textureMember=emitted.directory.members.at(0);
+   const auto schema=emitted.Layout(textureMember);
+   const auto fields=emitted.Fields(textureMember,schema,native->id,
+     {"m_Width","m_Height","m_MipCount","m_TextureFormat","m_CompleteImageSize"});
+   const size_t expectedBytes=limit?cappedBytes:originalBytes;
+   const unsigned size=limit?cappedSize:originalSize;
+   const auto image=emitted.Ranges(textureMember,schema,native->id).at("image data");
+   Require(Integer(fields.at("m_Width"))==size&&Integer(fields.at("m_Height"))==size&&
+     Integer(fields.at("m_MipCount"))==(limit?mips-1:mips)&&Integer(fields.at("m_TextureFormat"))==format&&
+     Integer(fields.at("m_CompleteImageSize"))==expectedBytes&&
+     Le(emitted.ReadAt(image.offset,4,4),0,4)==expectedBytes,
+     "native Texture2D DDS extent differs from selected mip chain");
+   Require(emitted.ReadAt(image.offset+4,1,1).front()==(limit?firstRetained:0x12)&&
+     emitted.ReadAt(image.offset+4+expectedBytes-1,1,1).front()==lastRetained,
+     "native Texture2D points to the wrong DDS mip bytes");
+   Require(author->dds->SnapshotBytes()==(limit?cappedBytes:header.size()+originalBytes),
+     "DDS snapshot retained bytes outside its allowed extent");
+   (limit?cappedTotal:fullTotal)+=expectedBytes;
+  }
+  Require(std::filesystem::file_size(path)==header.size()+originalBytes,"DDS limit changed the fixture file");
+ }
+ std::cout<<"PASS three 8K BC7 variants: nativeTextureBytes="<<fullTotal<<" cappedTextureBytes="<<cappedTotal
+   <<" omittedBytes="<<fullTotal-cappedTotal<<"\n";
 }
 } // namespace AddressedTest
 #ifndef EIEM_ADDRESSED_FIXTURE_ONLY
 int main(int argc,char** argv){try{
  if(argc==2&&std::string(argv[1])=="--texture-only"){AddressedTest::TextureDdsResize();return 0;}
- AddressedTest::MixedReplay();AddressedTest::Fallbacks();AddressedTest::MappedAuthorResources();AddressedTest::DuplicateGeneratedContexts();AddressedTest::TextureDdsResize();return 0;
+ if(argc==2&&std::string(argv[1])=="--texture-streaming"){AddressedTest::TextureStreamingLayout();return 0;}
+ if(argc==2&&std::string(argv[1])=="--texture-mip-cap"){AddressedTest::TextureMipCapVariants();return 0;}
+ if(argc==2&&std::string(argv[1])=="--split-bounds"){AddressedTest::SplitBoundsReplay();return 0;}
+ AddressedTest::MixedReplay();AddressedTest::Fallbacks();AddressedTest::MappedAuthorResources();AddressedTest::DuplicateGeneratedContexts();AddressedTest::SplitBoundsReplay();AddressedTest::TextureDdsResize();AddressedTest::TextureStreamingLayout();return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL addressed resources: "<<e.what()<<'\n';return 1;}}
 #endif

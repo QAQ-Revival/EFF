@@ -287,7 +287,7 @@ int main(int argc,char** argv) {
         const auto variables=RuntimeShapes::variables;
         const auto keys=RuntimeShapes::keys;const auto held=RuntimeShapes::held;
         const auto graph=RuntimeControls::controlGraph;const auto animations=RuntimeControls::animations;
-        const auto selected=RuntimeControls::selected;RuntimeControls::selected="fixture";
+        const auto selected=RuntimeControls::selectedCharacter;RuntimeControls::selectedCharacter="fixture";
       RuntimeShapes::keys.clear();RuntimeShapes::variables.clear();RuntimeShapes::held.clear();
       RuntimeShapes::variables["fixture"]={{"shape",0},{"switch",0}};
       RuntimeShapes::keys["fixture"]={
@@ -314,7 +314,7 @@ int main(int argc,char** argv) {
       Require(RuntimeShapes::variables["fixture"]["switch"]==2,"cycle loses physical release edge");
         RuntimeShapes::variables=variables;RuntimeShapes::keys=keys;RuntimeShapes::held=held;
         RuntimeControls::controlGraph=graph;RuntimeControls::animations=animations;
-        RuntimeControls::selected=selected;
+        RuntimeControls::selectedCharacter=selected;
     }
     // Exercise the regular frame hook through Update and the actual weight
     // writer/readback. No Capture or capture-controller Tick occurs here.
@@ -362,7 +362,7 @@ int main(int argc,char** argv) {
       RuntimeShapes::api.frame=(void*)0x301;RuntimeShapes::api.elapsed=(void*)0x302;RuntimeShapes::api.mesh=(void*)0x303;RuntimeShapes::api.getEnabled=(void*)0x308;RuntimeShapes::api.alive=(void*)1;
       RuntimeShapes::packageGeneration=generation.load();RuntimeShapes::lastFrame=-1;
       for(uintptr_t i=0;i<128;++i){auto renderer=(void*)(0x10000+i*16),mesh=(void*)(0x30000+i*16);Test::renderMeshes[renderer]=mesh;Test::renderEnabled[renderer]=1;
-        RuntimeShapes::Bound binding;binding.renderer=RuntimeShapes::Ref::Make(renderer,false);binding.mesh=RuntimeShapes::Ref::Make(mesh,false);binding.marker="idle";binding.modelReady=true;binding.nativeEnabled=true;binding.visibilityRevision=RuntimeControls::valueRevision;RuntimeShapes::bound.emplace(renderer,std::move(binding));}
+        RuntimeShapes::Bound binding;binding.renderer=RuntimeShapes::Ref::Make(renderer,false);binding.mesh=RuntimeShapes::Ref::Make(mesh,false);binding.marker="idle";binding.modelReady=true;binding.nativeEnabled=true;binding.tracksNativeEnabled=true;binding.visibilityRevision=RuntimeControls::valueRevision;RuntimeShapes::bound.emplace(renderer,std::move(binding));}
       for(uintptr_t i=0;i<128;++i){auto mesh=(void*)(0x50000+i*16);RuntimeShapes::Cached value;value.mesh=RuntimeShapes::Ref::Make(mesh,true);RuntimeShapes::cached.emplace(mesh,std::move(value));}
       Test::cachedAliveReads=0;Test::getters=Test::enabledReads=0;for(int i=0;i<64;++i){++Test::frame;RuntimeShapes::Update();}
       Require(Test::cachedAliveReads==0,"idle frames inspect every captured source Mesh cache");

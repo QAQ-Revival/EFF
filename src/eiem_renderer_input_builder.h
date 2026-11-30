@@ -7,12 +7,14 @@
 #include <functional>
 #include <chrono>
 #include <mutex>
+#include <optional>
 
 namespace EiemNativeInput {
 inline bool IsTransformClass(int kind) { return kind == 4 || kind == 224; }
 using MeshSchemaIndex = std::map<std::array<unsigned char, 16>, Type>;
 using MeshBoneHashIndex = std::map<NativeReference,std::vector<uint32_t>>;
 using AuthorBoneSlots = std::map<std::pair<int64_t,std::string>,std::map<size_t,int64_t>>;
+using AuthorRigRoots = std::map<std::pair<int64_t,std::string>,int64_t>;
 inline std::vector<uint32_t> BoneHashes(const Type& type,const Value& field){
   const auto& values=ArrayValue(type,field);std::vector<uint32_t> hashes;
   if(!values.raw.empty()){
@@ -59,6 +61,16 @@ inline std::vector<NativeReference> RendererMaterialSlots(const Type& type,const
   std::vector<NativeReference> result;const auto& materials=ConstArray(type,Child(type,renderer,"m_Materials"));
   for(const auto& entry:materials.children)result.push_back(NullableReference(type,entry,layout,cab));
   return result;
+}
+inline NativeReference SourceRendererMaterial(const std::vector<NativeReference>& slots, unsigned slot) {
+  if(slot<slots.size()&&slots[slot].second)return slots[slot];
+  // Split author Parts can share the only material of the original Renderer.
+  NativeReference only;
+  for(const auto& reference:slots)if(reference.second){
+    if(only.second)return {};
+    only=reference;
+  }
+  return only;
 }
 // Static Mesh references belong to MeshFilter. Pair only the components that
 // the owning GameObject actually references; names and scene state play no role.
@@ -144,25 +156,65 @@ inline double FloatValue(const Type& type, const Value& value) {
 }
 using Vector3 = std::array<double, 3>;
 using AffineMatrix = std::array<double,16>;
+using RendererBounds = EiemMeshBindingMetadata::Bounds;
 inline AffineMatrix AffineIdentity(){return {1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};}
-inline std::string BoundsOriginName(size_t rootSlot,const AffineMatrix& boneToRoot,const std::string& resource){
+inline std::string BoundsOriginName(size_t rootSlot,const AffineMatrix& boneToRoot,const std::string& resource,
+                                   const std::optional<RendererBounds>& sourceBounds={}){
   Require(!resource.empty(),"Renderer bounds author resource absent");
   static_assert(sizeof(AffineMatrix)==128,"Renderer bounds context encoding differs");
   const auto* bytes=reinterpret_cast<const unsigned char*>(boneToRoot.data());
-  std::string name="@bounds:"+std::to_string(rootSlot)+":";constexpr char digits[]="0123456789abcdef";
-  for(size_t i=0;i<sizeof(AffineMatrix);++i){name.push_back(digits[bytes[i]>>4]);name.push_back(digits[bytes[i]&15]);}
+  std::string name="@bounds:"+std::to_string(rootSlot)+":";
+  auto matrixHex=Hex(bytes,sizeof(AffineMatrix));
+  // Keep pre-existing origin keys stable for parts without a source box.
+  for(char& c:matrixHex)if(c>='A'&&c<='F')c=char(c-'A'+'a');
+  name+=matrixHex;
+  if(sourceBounds){
+    // The original PFB box stays constant when the author Mesh is updated.
+    std::array<float,6> source{};
+    for(size_t i=0;i<3;++i){source[i]=float(sourceBounds->first[i]);source[i+3]=float(sourceBounds->second[i]);}
+    name+="+"+Hex(reinterpret_cast<const unsigned char*>(source.data()),sizeof(source));
+  }
   return name+":"+resource;
 }
-inline bool DecodeBoundsOrigin(const std::string& name,size_t& rootSlot,AffineMatrix& boneToRoot,std::string& resource){
+inline bool DecodeBoundsOrigin(const std::string& name,size_t& rootSlot,AffineMatrix& boneToRoot,std::string& resource,
+                               std::optional<RendererBounds>& sourceBounds){
   constexpr size_t prefix=8;if(name.compare(0,prefix,"@bounds:"))return false;
   auto separator=name.find(':',prefix);if(separator==std::string::npos||separator==prefix)return false;
   size_t slot=0;for(size_t i=prefix;i<separator;++i){auto c=name[i];if(c<'0'||c>'9'||slot>(SIZE_MAX-size_t(c-'0'))/10)return false;slot=slot*10+size_t(c-'0');}
-  auto begin=separator+1;if(name.size()-begin<=257||name[begin+256]!=':')return false;
-  auto hex=[](char c)->int{return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
-  AffineMatrix matrix{};auto* bytes=reinterpret_cast<unsigned char*>(matrix.data());
-  for(size_t i=0;i<sizeof(AffineMatrix);++i){auto hi=hex(name[begin+i*2]),lo=hex(name[begin+i*2+1]);if(hi<0||lo<0)return false;bytes[i]=static_cast<unsigned char>((hi<<4)|lo);}
+  auto begin=separator+1;
+  auto hex=[](char c)->int {
+    if(c>='0'&&c<='9')return c-'0';
+    if(c>='a'&&c<='f')return c-'a'+10;
+    return c>='A'&&c<='F'?c-'A'+10:-1;
+  };
+  auto readHex=[&](size_t offset,void* output,size_t size){
+    if(offset>name.size()||size>(name.size()-offset)/2)return false;
+    auto* bytes=static_cast<unsigned char*>(output);
+    for(size_t i=0;i<size;++i){
+      const auto hi=hex(name[offset+i*2]),lo=hex(name[offset+i*2+1]);
+      if(hi<0||lo<0)return false;
+      bytes[i]=static_cast<unsigned char>((hi<<4)|lo);
+    }
+    return true;
+  };
+  AffineMatrix matrix{};
+  if(!readHex(begin,matrix.data(),sizeof(matrix)))return false;
   for(auto value:matrix)if(!std::isfinite(value))return false;
-  rootSlot=slot;boneToRoot=matrix;resource=name.substr(begin+257);return true;
+  auto end=begin+2*sizeof(matrix);
+  std::optional<RendererBounds> original;
+  if(end<name.size()&&name[end]=='+'){
+    std::array<float,6> source{};
+    if(!readHex(++end,source.data(),sizeof(source)))return false;
+    end+=2*sizeof(source);
+    RendererBounds bounds;
+    for(size_t i=0;i<3;++i){
+      if(!std::isfinite(source[i])||!std::isfinite(source[i+3])||source[i+3]<0)return false;
+      bounds.first[i]=source[i];bounds.second[i]=source[i+3];
+    }
+    original=bounds;
+  }
+  if(end>=name.size()||name[end]!=':'||end+1==name.size())return false;
+  rootSlot=slot;boneToRoot=matrix;resource=name.substr(end+1);sourceBounds=original;return true;
 }
 inline void BindBoundsOrigins(const Type& type,Value& aabb,const std::string& resource){
   Bytes bytes;bytes.reserve(24);for(const char* field:{"m_Center","m_Extent"})for(char axis:std::string("xyz")){
@@ -190,6 +242,37 @@ inline Vector3 ReadVector(const Type& type, const Value& value) {
 }
 inline void SetVector(const Type& type, Value& value, const Vector3& vector) {
   for (size_t i = 0; i < 3; ++i) SetFloat(type, Child(type, value, std::string(1, "xyz"[i])), vector[i]);
+}
+inline std::optional<RendererBounds> NativeRendererBounds(const Type& type,const Value& renderer) {
+  if(Integer(Child(type,renderer,"m_DirtyAABB")))return {};
+  const auto& aabb=Child(type,renderer,"m_AABB");
+  RendererBounds bounds;
+  auto read=[&](const char* field,Vector3& vector) {
+    const auto& value=Child(type,aabb,field);
+    for(size_t i=0;i<3;++i){
+      const auto& raw=Child(type,value,std::string(1,"xyz"[i])).raw;
+      float number;
+      if(raw.size()!=sizeof(number))return false;
+      memcpy(&number,raw.data(),sizeof(number));
+      if(!std::isfinite(number))return false;
+      vector[i]=number;
+    }
+    return true;
+  };
+  if(!read("m_Center",bounds.first)||!read("m_Extent",bounds.second)||
+     *std::min_element(bounds.second.begin(),bounds.second.end())<0||
+     *std::max_element(bounds.second.begin(),bounds.second.end())==0)return {};
+  return bounds;
+}
+inline RendererBounds UnionRendererBounds(const RendererBounds& author,const RendererBounds& source) {
+  RendererBounds bounds;
+  for(size_t i=0;i<3;++i){
+    const auto low=std::min(author.first[i]-author.second[i],source.first[i]-source.second[i]);
+    const auto high=std::max(author.first[i]+author.second[i],source.first[i]+source.second[i]);
+    bounds.first[i]=(low+high)*0.5;
+    bounds.second[i]=(high-low)*0.5;
+  }
+  return bounds;
 }
 inline Value AuthorField(const Type& type, const Value& source,
                            const Resource& resource, const char* name) {
@@ -401,6 +484,7 @@ class RendererMemberBuilder {
   bool retainSourceMaterials = false;
   const std::map<std::string,EiemMeshBindingMetadata::Mesh>* authorMetadata = nullptr;
   const AuthorBoneSlots* authorBoneSlots = nullptr;
+  const AuthorRigRoots* authorRigRoots = nullptr;
   const std::map<std::string,std::string>* authorMarkers = nullptr;
   const RendererMaterialReferences* materialReferences = nullptr;
   const MaterialPreloadIndex* materialClosures = nullptr;
@@ -641,7 +725,7 @@ public:
       if (rule.skip) {
         SetInteger(type, Child(type, Tree(rid), "m_Enabled"), 0);
         changed.insert(rid); rendererExpansion[rid] = {}; ++result.skipped;
-        continue;
+        if(rule.parts.empty())continue;
       }
       auto owner = Local(type, Child(type, original, "m_GameObject"), 1);
       Require(transforms.count(owner), "Renderer owner lacks Transform");
@@ -657,6 +741,11 @@ public:
         if(NullableReference(type, skinningRoot, layout, cab).second)Local(type, skinningRoot, 4);
         Require(roots.at(rootBone) == roots.at(tid), "Renderer root bone belongs to another hierarchy");
         for(const auto& bone:ConstArray(type,Child(type,original,"m_Bones")).children)nativeBones.push_back(Local(type,bone,4));}
+      std::optional<RendererBounds> splitSourceBounds;
+      if(skinned&&std::count_if(rule.parts.begin(),rule.parts.end(),[&](const auto& id){
+        const auto& part=package.parts.at(id);
+        return !part.additive&&!part.mesh.empty();
+      })>1)splitSourceBounds=NativeRendererBounds(type,original);
       size_t rendererComponents = 0, transformComponents = 0;
       const auto& goType = Schema(owner);
       for (const auto& item : ConstArray(goType, Child(goType, Tree(owner), "m_Component")).children) {
@@ -666,9 +755,44 @@ public:
       }
       Require(rendererComponents == 1 && transformComponents == 1, "Renderer/GameObject component reference mismatch");
       std::set<NativeReference> dependencies;
-      for (size_t i = 0; i < rule.parts.size(); ++i) {
-        const auto& pid = rule.parts[i];
+      bool replaced = false;
+      for (const auto& pid : rule.parts) {
         const auto& part = package.parts.at(pid);
+        if(part.mesh.empty()){
+          if(!skinned)continue;
+          const auto marker=RuntimePartName(package,pid,target);
+          const auto childGo=Allocate("animation-go",rid,pid);
+          const auto childTransform=Allocate("animation-transform",rid,pid);
+          auto go=Tree(owner);
+          SetString(goType,Child(goType,go,"m_Name"),RendererPartTag(originalOwnerName,marker));
+          auto& components=ArrayValue(goType,Child(goType,go,"m_Component"));
+          auto component=ArrayElement(goType,components);
+          SetReference(goType,Child(goType,component,"component"),{cab,childTransform},layout,cab);
+          components.children={std::move(component)};components.count=1;
+          Add(childGo,owner,go);
+          const auto& transformType=Schema(tid);
+          auto transform=Tree(tid);
+          SetReference(transformType,Child(transformType,transform,"m_GameObject"),{cab,childGo},layout,cab);
+          SetReference(transformType,Child(transformType,transform,"m_Father"),{cab,tid},layout,cab);
+          auto& children=ArrayValue(transformType,Child(transformType,transform,"m_Children"));
+          children.children.clear();children.count=0;
+          SetVector(transformType,Child(transformType,transform,"m_LocalPosition"),{0,0,0});
+          SetVector(transformType,Child(transformType,transform,"m_LocalScale"),{1,1,1});
+          auto& rotation=Child(transformType,transform,"m_LocalRotation");
+          SetVector(transformType,rotation,{0,0,0});SetFloat(transformType,Child(transformType,rotation,"w"),1);
+          auto& parentChildren=ArrayValue(transformType,Child(transformType,Tree(tid),"m_Children"));
+          for(auto& field:transform.children)
+            if(transformType.nodes[field.node].name=="m_RootOrder")SetInteger(transformType,field,parentChildren.count);
+          auto child=ArrayElement(transformType,parentChildren);
+          SetReference(transformType,child,{cab,childTransform},layout,cab);
+          parentChildren.children.push_back(std::move(child));parentChildren.count=parentChildren.children.size();
+          changed.insert(tid);Add(childTransform,tid,transform);
+          dependencies.insert({cab,childGo});dependencies.insert({cab,childTransform});
+          continue;
+        }
+        Require(skinned||part.gameSkeleton.empty(),"Part game_skeleton requires a native skinned Renderer: "+pid);
+        const bool appended = part.additive || replaced;
+        replaced |= !appended;
         const auto rendererMarker=authorMarkers?authorMarkers->at(pid):RuntimePartName(package,pid,target);
         const auto& mesh = package.meshes.at(part.mesh);
         if(authorMetadata&&validatedMetadata.insert(mesh.resource).second){
@@ -684,32 +808,22 @@ public:
         Require(sourceMesh != assets.end() && (authorMetadata || sourceMesh->second.type == package.resources.at(mesh.resource)->type),
                 "Renderer author Mesh schema differs from current target");
         NativeReference materialSource,materialReference;std::vector<NativeReference> retainedMaterials;
+        const auto variant=materialReferences?materialReferences->find({rid,pid}):RendererMaterialReferences::const_iterator{};
+        const bool usesVariant=materialReferences&&variant!=materialReferences->end();
         if(retainSourceMaterials){
           retainedMaterials=RendererMaterials(type,original,layout,cab);if(!retainedMaterials.empty())materialReference=retainedMaterials.front();
-        }else if(part.material.empty()){
-          auto sourceSlots=RendererMaterialSlots(type,original,layout,cab);
-          if(part.materialSlot<sourceSlots.size()&&sourceSlots[part.materialSlot].second) {
-            // A valid INI source slot wins.  It is independent of the
-            // author's Blender SubMesh/material slot used during export.
-            materialReference=sourceSlots[part.materialSlot];
-          } else {
-            // Blender splits one author Mesh into one Part per author
-            // SubMesh/material slot. The matched game Renderer can still
-            // expose a single material for that whole Mesh. In that case all
-            // inherited author Parts use the sole non-null source material.
-            size_t only=sourceSlots.size();
-            for(size_t slot=0;slot<sourceSlots.size();++slot)if(sourceSlots[slot].second){
-              if(only!=sourceSlots.size()){only=sourceSlots.size()+1;break;}
-              only=slot;
-            }
-            Require(only<sourceSlots.size(),
-              "Renderer source Material slot is absent or ambiguous: "+pid+" slot="+std::to_string(part.materialSlot));
-            materialReference=sourceSlots[only];
-          }
-        }else if(materialReferences){
-          auto variant=materialReferences->find({rid,pid});
-          Require(variant!=materialReferences->end(),"Renderer material variant missing for source Renderer/Part");
+        }else if(usesVariant){
           materialReference=variant->second;
+        }else if(part.material.empty()||(materialReferences&&part.materialScope!=MaterialScope::Legacy&&part.materialScope!=MaterialScope::All)){
+          const auto slots=RendererMaterialSlots(type,original,layout,cab);
+          materialReference=SourceRendererMaterial(slots,part.materialSlot);
+          if(!materialReference.second&&materialReferences&&!part.material.empty()&&
+             std::none_of(slots.begin(),slots.end(),[](const auto& slot){return slot.second!=0;}))
+            materialReference={cab,0};
+          else Require(materialReference.second,
+            "Renderer source Material slot is absent or ambiguous: "+pid+" slot="+std::to_string(part.materialSlot));
+        }else if(materialReferences){
+          Require(false,"Renderer material variant missing for source Renderer/Part");
         }
         else{auto material=assets.find(package.materials.at(part.material).source);
           Require(material!=assets.end()&&material->second.classId==21,"Renderer Material dependency absent from current graph");
@@ -718,9 +832,22 @@ public:
         Require(skinned||(mesh.bones.empty()&&mesh.shapes.empty()&&part.shapes.empty()),
                 "static MeshRenderer parts require unskinned geometry without runtime shape channels");
         auto bones = skinned?ResolveBones(tid, rootBone, mesh,nativeMesh->sourceBoneHashes,nativeBones,rid,pid):std::vector<int64_t>{};
+        auto partRoot = rootBone;
         auto renderer = original;
+        if(authorRigRoots){
+          const auto isolated=authorRigRoots->find({rid,pid});
+          if(isolated!=authorRigRoots->end()){
+            Require(skinned&&part.additive,"independent rig requires an additive SkinnedMeshRenderer");
+            partRoot=isolated->second;
+            SetReference(type,Child(type,renderer,"m_RootBone"),{cab,partRoot},layout,cab);
+            auto& skinningRoot=Child(type,renderer,"m_SkinningRoot");
+            if(NullableReference(type,skinningRoot,layout,cab).second)
+              SetReference(type,skinningRoot,{cab,partRoot},layout,cab);
+            dependencies.insert({cab,partRoot});
+          }
+        }
         int64_t newRid = rid, gid = owner, newTid = tid, newFilter=matched.filter;
-        if (i) {
+        if (appended) {
           newRid = Allocate("renderer", rid, pid); gid = Allocate("go", rid, pid); newTid = Allocate("transform", rid, pid);
           if(!skinned)newFilter=Allocate("filter",rid,pid);
           auto go = Tree(owner);
@@ -757,7 +884,7 @@ public:
         } else {
           // Keep the native owner's name and hierarchy path stable. The first
           // authored part is identified by its Mesh marker; only generated
-          // renderer owners (the i>0 branch above) need a provenance tag.
+          // renderer owners need a provenance tag.
         }
         SetReference(type, Child(type, renderer, "m_GameObject"), {cab, gid}, layout, cab);
         if(skinned)SetReference(type, Child(type, renderer, "m_Mesh"), {nativeMesh->cab, nativeMesh->id}, layout, cab);
@@ -765,7 +892,7 @@ public:
           const auto& ft=Schema(matched.filter);auto filter=Tree(matched.filter);
           SetReference(ft,Child(ft,filter,"m_GameObject"),{cab,gid},layout,cab);
           SetReference(ft,Child(ft,filter,"m_Mesh"),{nativeMesh->cab,nativeMesh->id},layout,cab);
-          if(i)Add(newFilter,matched.filter,filter);else {Tree(matched.filter)=std::move(filter);changed.insert(matched.filter);}
+          if(appended)Add(newFilter,matched.filter,filter);else {Tree(matched.filter)=std::move(filter);changed.insert(matched.filter);}
           // Author geometry is not part of the original static batch or donor
           // vertex stream. Let Unity render the replacement Mesh on its own.
           for(auto& field:renderer.children){auto name=type.nodes[field.node].name;
@@ -799,24 +926,28 @@ public:
         SetInteger(type, Child(type, renderer, "m_DirtyAABB"), 0);
         // Mesh schema is part of the validated author input; no original PFB is published in the Mod.
         const auto& resource = *package.resources.at(mesh.resource);
-        auto rootSlot=size_t(std::find(bones.begin(),bones.end(),rootBone)-bones.begin());
+        auto rootSlot=size_t(std::find(bones.begin(),bones.end(),partRoot)-bones.begin());
         auto boneToRoot=AffineIdentity();
         // Unity permits an unweighted rootBone outside the Mesh palette.
         // Convert one authored bindpose through this exact prefab hierarchy.
-        if(rootSlot==bones.size()){rootSlot=0;boneToRoot=AffineMultiply(AffineInverse(WorldMatrix(rootBone)),WorldMatrix(bones.front()));}
+        if(rootSlot==bones.size()){rootSlot=0;boneToRoot=AffineMultiply(AffineInverse(WorldMatrix(partRoot)),WorldMatrix(bones.front()));}
         auto bounds = Bounds(resource, mesh,rootSlot,boneToRoot);
+        // Split replacements keep the native root and skinning frame. Retain
+        // its animation culling range even for a small standalone Part.
+        const auto sourceBounds=!part.additive&&partRoot==rootBone?splitSourceBounds:std::nullopt;
+        if(sourceBounds)bounds=UnionRendererBounds(bounds,*sourceBounds);
         auto& aabb = Child(type, renderer, "m_AABB");
         SetVector(type, Child(type, aabb, "m_Center"), bounds.first);
         SetVector(type, Child(type, aabb, "m_Extent"), bounds.second);
-        if(trackOrigins)BindBoundsOrigins(type,aabb,BoundsOriginName(rootSlot,boneToRoot,mesh.resource));
+        if(trackOrigins)BindBoundsOrigins(type,aabb,BoundsOriginName(rootSlot,boneToRoot,mesh.resource,sourceBounds));
         }
-        if (i) Add(newRid, rid, renderer);
+        if (appended) Add(newRid, rid, renderer);
         else { Tree(rid) = std::move(renderer); changed.insert(rid); }
         rendererExpansion[rid].push_back(newRid);
         dependencies.insert({nativeMesh->cab, nativeMesh->id});
         if(retainSourceMaterials)dependencies.insert(retainedMaterials.begin(),retainedMaterials.end());
-        else dependencies.insert(materialReference);
-        if(materialClosures&&!part.material.empty()) {
+        else if(materialReference.second)dependencies.insert(materialReference);
+        if(materialClosures&&usesVariant) {
           auto closure=materialClosures->find(materialReference);
           Require(closure!=materialClosures->end(),"Renderer author Material preload closure absent");
           dependencies.insert(closure->second.begin(),closure->second.end());
@@ -829,7 +960,8 @@ public:
         result.parts.push_back({cab, ruleId, pid, nativeMesh->cab, materialReference.first,
             rid, newRid, gid, newTid, tid, nativeMesh->id, materialId, std::move(bones)});
       }
-      preloadExpansion[{cab, rid}] = {dependencies.begin(), dependencies.end()};
+      if(!replaced&&!rule.skip)rendererExpansion[rid].insert(rendererExpansion[rid].begin(),rid);
+      if(!dependencies.empty())preloadExpansion[{cab, rid}] = {dependencies.begin(), dependencies.end()};
     }
     Cost("renderer-parts",start);start=std::chrono::steady_clock::now();
     for (auto id : layout.order) {
@@ -927,6 +1059,7 @@ public:
     authorMetadata=&metadata;
   }
   void SetAuthorBoneSlots(const AuthorBoneSlots& slots) {authorBoneSlots=&slots;}
+  void SetAuthorRigRoots(const AuthorRigRoots& rigRoots) {authorRigRoots=&rigRoots;}
   void SetAuthorMarkers(const std::map<std::string,std::string>& markers) {authorMarkers=&markers;}
   void SetMaterialReferences(const RendererMaterialReferences& references) {materialReferences=&references;}
   void SetMaterialClosures(const MaterialPreloadIndex& closures) {materialClosures=&closures;}

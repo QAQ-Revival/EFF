@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "../../src/eiem_demand_author_resources.h"
 #include "../../src/eiem_demand_material_assembly.h"
+#include "../../src/eiem_demand_shared_graph.h"
 #include "../../src/eiem_runtime_shape_identity.h"
 #include "../../src/eiem_shape_animation_player.h"
 #include "../../src/eiem_effect_relocation.h"
@@ -92,10 +93,14 @@ static int SmokeStagedMeshMetadata(const std::filesystem::path& root){
       return std::find(parts.begin(),parts.end(),part)!=parts.end();
     });
   if(target==targets.end()){
-    target=std::find_if(targets.begin(),targets.end(),
-      [&](const auto& entry){return !rules.at(entry.second).parts.empty();});
+    const auto hasMesh=[&](const auto& id){return !carrier->package.parts.at(id).mesh.empty();};
+    target=std::find_if(targets.begin(),targets.end(),[&](const auto& entry){
+      const auto& parts=rules.at(entry.second).parts;
+      return std::any_of(parts.begin(),parts.end(),hasMesh);
+    });
     Require(target!=targets.end(),"metadata regression Mod has no Mesh replacement target");
-    part=rules.at(target->second).parts.front();
+    const auto& parts=rules.at(target->second).parts;
+    part=*std::find_if(parts.begin(),parts.end(),hasMesh);
   }
   const auto carrierMesh=carrier->GetMesh(part);
   EiemNativeInput::BuiltMeshPart staged;
@@ -124,12 +129,39 @@ static int SmokeStagedMeshMetadata(const std::filesystem::path& root){
 
 static int SmokeRealMod(const std::filesystem::path& root){
   auto begin=std::chrono::steady_clock::now();auto catalog=std::make_shared<A::Catalog>(root);const auto& directory=catalog->Directory();
-  Require(!directory.meshes.empty()&&!directory.materials.empty()&&!directory.textures.empty(),
-    "real format 3 Mod lacks Mesh/Material/Texture resources");
   Require(catalog->OpenMeshes()==0&&catalog->OpenMaterials()==0&&catalog->OpenTextures()==0&&
     catalog->OpenPhysics()==0&&catalog->OpenSkeletons()==0,
     "format 3 startup opened a native resource payload");
   Native::Author controlAuthor(catalog);const auto published=controlAuthor.package;
+  if(directory.meshes.empty()){
+    Require(!published.shapeAnimations.empty(),"real Mod has neither Mesh resources nor animation clips");
+    Require(std::any_of(published.parts.begin(),published.parts.end(),[](const auto& row){
+      return row.second.additive&&!row.second.gameSkeleton.empty();
+    }),"real animation-only Mod has no game rig binding");
+  }else Require(!directory.materials.empty()&&!directory.textures.empty(),
+    "real format 3 Mod lacks Material/Texture resources");
+  EiemShapeAnimation::Player animation;
+  animation.Prepare(published);
+  Require(catalog->OpenAnimationSamples()==0,"real Mod eagerly decoded animation samples");
+  for(const auto& row:published.shapeAnimations){
+    const auto& clip=row.second;
+    if(!clip.sampleSource)continue;
+    animation.Play(clip);
+    Require(catalog->OpenAnimationSamples()==0,"unmatched real animation decoded samples");
+    auto owner=catalog->AcquireAnimationOwner();
+    Require(clip.SamplesActive(),"matched real animation has no owner");
+    const auto* data=animation.Samples(clip);
+    Require(data&&catalog->OpenAnimationSamples()==1,"matched real animation failed to decode");
+    Require(clip.sampleSource->Open().get()==data,"real animation decoded a second copy");
+    if(!clip.faceTracks.empty()){
+      const auto& face=clip.FaceSamples(clip.faceTracks.front(),data);
+      Require(face.size()>=2,"real facial animation samples absent");
+    }
+    animation.Stop(clip);
+    Require(catalog->OpenAnimationSamples()==0,"stopped real animation retained decoded samples");
+    std::cout<<"PASS real animation samples id="<<clip.id<<" scalar="<<clip.scalarChannels.size()<<
+      " face="<<clip.faceTracks.size()<<" bone="<<clip.boneTracks.size()<<"\n";
+  }
   for(const auto& row:published.effects){const auto& effect=row.second;
     if(effect.part.empty()||effect.bone.empty())continue;
     const auto& owner=published.meshes.at(published.parts.at(effect.part).mesh);
@@ -208,7 +240,7 @@ static int SmokeRealMod(const std::filesystem::path& root){
     const auto skeleton=catalog->GetSkeleton(declaration.id);
     Require(!skeleton->nodes.empty()&&skeleton->nodes.front().parent==-1,"real Skeleton root differs");
   }catch(const std::exception& error){throw std::runtime_error("real Skeleton "+declaration.id+" ("+declaration.file+"): "+error.what());}}
-  SmokeStagedMeshMetadata(root);
+  if(!directory.meshes.empty())SmokeStagedMeshMetadata(root);
   Native::Author author(catalog);std::vector<MatAsm::Use> uses;size_t renderer=1;
   for(const auto& row:author.package.parts){
     if(!row.second.material.empty())uses.push_back({{int64_t(renderer++),row.first},row.second.material});
@@ -320,7 +352,7 @@ int main(int argc,char** argv){
     Save(root/material.file,F::Encode(2,M::EncodeMaterial(material),authorMaterial));
     D::MaterialEntry twin=material;twin.id="MaterialTwin";twin.file="custom/materials/twin.author";
     Save(root/twin.file,F::Encode(2,M::EncodeMaterial(twin),authorMaterial));
-    auto dds=EiemDdsTexture::Header(1,1,1,4,false);dds.insert(dds.end(),{1,2,3,4});
+    auto dds=EiemDdsTexture::Header(2,2,2,4,false);dds.insert(dds.end(),16,0x80);dds.insert(dds.end(),{1,2,3,4});
     Save(root/"artist/albedo-final.dds",dds);
     D::Writer samples;samples.S("EFF_ANIMATION_SAMPLES/1");samples.N(2);
     samples.N(3);for(double value:{0.0,0.5,1.0})samples.D(value);
@@ -430,6 +462,17 @@ int main(int argc,char** argv){
       opened->authored.textures==std::map<std::string,std::string>{{"_BaseMap","TextureBody"}}&&
       opened->textureAssets.count("_BaseMap")&&opened->textureAssets.at("_BaseMap")->declaration.ddsFile=="artist/albedo-final.dds",
       "format 3 Catalog did not assemble Material Texture bindings from INI and DDS without a scaffold");
+    A::Catalog capped(root,1);
+    Require(capped.OpenTextures()==0&&capped.ResourceDeclarations()!=catalog.ResourceDeclarations(),
+      "texture limit eagerly opened pixels or did not change the generation identity");
+    const auto limited=capped.GetTexture("TextureBody");
+    const auto original=catalog.GetTexture("TextureBody");
+    Bytes retainedMip(4);limited->dds->ReadAt(limited->ddsReadOffset,retainedMip.data(),retainedMip.size());
+    Require(original->replacement.width==2&&limited->replacement.width==1&&
+      limited->replacement.height==1&&limited->replacement.mips==1&&limited->replacement.bytes==4&&
+      limited->replacement.offset==164&&limited->dds->Size()==4&&retainedMip==Bytes{1,2,3,4}&&
+      Read(root/"artist/albedo-final.dds")==dds,
+      "native texture catalog did not select the retained mip range without changing the DDS");
     auto materialBefore=Read(root/material.file);auto iniBefore=Read(root/"mod.ini");
     std::string editedIni(iniBefore.begin(),iniBefore.end());
     auto binding=editedIni.find("texture._BaseMap=TextureBody");Require(binding!=editedIni.npos,"smoke Material binding absent");
@@ -481,6 +524,26 @@ int main(int argc,char** argv){
       held.reset();Require(samplesCatalog.OpenAnimationSamples()==0,"sample cache retained unused payload");SaveText(root/"mod.ini",editedIni);}
     {EiemAnimationSamples::Source broken;size_t attempts=0;broken.read=[&]()->EiemAnimationSamples::Data{++attempts;throw std::runtime_error("invalid fixture samples");};
       Require(Fails([&]{broken.Open();})&&Fails([&]{broken.Open();})&&attempts==1,"invalid animation payload was repeatedly read every frame");}
+    {
+      auto bindingIni=editedIni;
+      const std::string oldBinding="bone.0.skeleton=WeaponRig\nbone.0.path=FxAnchor\n";
+      auto position=bindingIni.find(oldBinding);Require(position!=bindingIni.npos,"animation binding fixture absent");
+      bindingIni.erase(position,oldBinding.size());
+      D::Writer bindings;bindings.N(1);bindings.N(0);bindings.N(1);bindings.S("WeaponRig");bindings.S("FxAnchor");
+      Bytes wrapped{'E','F','F','A','N','M','2',0};PutU32(wrapped,unsigned(bindings.b.size()));
+      wrapped.insert(wrapped.end(),bindings.b.begin(),bindings.b.end());wrapped.insert(wrapped.end(),samples.b.begin(),samples.b.end());
+      Save(root/"animations/shared.effanim",wrapped);SaveText(root/"mod.ini",bindingIni);
+      A::Catalog indexed(root);const auto& clip=indexed.Directory().runtime.animations.at("shared");
+      Require(clip.boneTracks.size()==1&&clip.boneTracks.front().node==1&&indexed.OpenAnimationSamples()==0,
+        "animation resource bindings were not read independently of samples");
+      Require(indexed.GetSkeleton("WeaponRig")->paths.count("FxAnchor"),"animation Skeleton binding did not resolve");
+      auto decoded=clip.sampleSource->Open();Require(decoded->bone.size()==1,"animation payload did not decode");
+      bindings.b[16]=0;Bytes wrong{'E','F','F','A','N','M','2',0};PutU32(wrong,unsigned(bindings.b.size()));
+      wrong.insert(wrong.end(),bindings.b.begin(),bindings.b.end());wrong.insert(wrong.end(),samples.b.begin(),samples.b.end());
+      Save(root/"animations/shared.effanim",wrong);A::Catalog mismatch(root);
+      Require(Fails([&]{mismatch.GetSkeleton("WeaponRig");}),"changed Skeleton node index silently bound to a different node");
+      Save(root/"animations/shared.effanim",samples.b);SaveText(root/"mod.ini",editedIni);
+    }
     {A::Catalog cache(root);auto kept=cache.GetMaterial("MaterialBody");auto idle=cache.GetMaterial("MaterialTwin");idle.reset();
       auto trimmed=cache.TrimUnusedAssetCaches();Require(trimmed.materials==1&&cache.OpenMaterials()==1&&cache.OpenTextures()==1,"retiring one target failed to trim only unleased assets");
       auto textureLease=kept->textureAssets.at("_BaseMap");kept.reset();trimmed=cache.TrimUnusedAssetCaches();
@@ -489,6 +552,33 @@ int main(int argc,char** argv){
       auto changedDds=dds;changedDds.back()^=0x7f;Save(root/"artist/albedo-final.dds",changedDds);
       Require(Fails([&]{cache.GetTexture("TextureAlt");}),"trimmed cache silently mixed changed DDS into the old generation");
       A::Catalog next(root);Require(bool(next.GetTexture("TextureAlt")),"new generation did not accept changed DDS");}
+    {A::Catalog cache(root);size_t preparations=0;
+      auto resolve=[&](const A::Texture& texture){++preparations;
+        auto native=std::make_shared<A::Texture>(texture);
+        native->cab="CAB-author-texture";native->id=7;
+        auto size=texture.dds->Size();
+        native->input=std::make_shared<const EiemInputSpanView::View>(
+          std::vector<EiemInputSpanView::Span>{{0,0,size,{}}},std::vector<size_t>{size},
+          [dds=texture.dds](size_t,size_t at,unsigned char* out,size_t n){dds->ReadAt(at,out,n);});
+        return native;};
+      auto firstTexture=cache.GetTexture("TextureAlt",resolve);
+      std::weak_ptr<const A::Texture> published=firstTexture;
+      auto view=firstTexture->input;
+      EiemDemandSharedGraph::Graph graph;
+      {EiemDemandSharedGraph::Input input{100,1,"eff/texture.ab",firstTexture->cab,view,{}};
+       input.texture=firstTexture;
+       graph.Commit({input},{{1,{100}},{2,{100}}},{});}
+      firstTexture.reset();
+      graph.RetireUnreachable({2});
+      cache.TrimUnusedAssetCaches();
+      auto reopened=cache.GetTexture("TextureAlt",resolve);
+      Require(preparations==1&&reopened==published.lock()&&reopened->input==view,
+        "active Texture was copied and prepared again after one Prefab retired");
+      reopened.reset();view.reset();
+      graph.RetireUnreachable({});
+      cache.TrimUnusedAssetCaches();
+      Require(published.expired()&&cache.OpenTextures()==0,"last Prefab left the Texture cached");
+      std::cout<<"PASS live Texture input: one preparation across two Prefabs and release after the last owner\n";}
     {auto gameRoot=root/"game-reference";auto source=material;source.id="MaterialGame";source.file="materials/game.effmat";
       Save(gameRoot/source.file,F::Encode(2,M::EncodeMaterial(source),authorMaterial));
       SaveText(gameRoot/"mod.ini","[Mod]\nformat=3\nid=GameTexture\ncontrols=ini\n[MaterialGame]\npath=materials/game.effmat\nsource.path=assets/edited/body.mat\nsource.asset=EditedMaterial\ntexture._BaseMap=TextureGame\n[TextureGame]\nsource.path=assets/game/star.png\nsource.asset=Star\n");
