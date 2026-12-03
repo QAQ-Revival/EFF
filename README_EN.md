@@ -1,6 +1,6 @@
 # EFF: Endfield resource replacement framework
 
-[中文](README.md)
+[中文](README.md) · [How to report an issue](#how-to-report-an-issue)
 
 > [!NOTE]
 > This repository is the EFF build maintained by [QAQ-Revival](https://github.com/QAQ-Revival/QAQ-Revival). It keeps merging upstream [ssice-a/EFF](https://github.com/ssice-a/EFF) and is installed and updated by the QAQ-Revival manager. The text below is upstream's; the differences are listed under [QAQR build](#qaqr-build).
@@ -53,7 +53,17 @@ Set `key_switch_enabled=0` or `1` under `[Mod]` in each `mod.ini`, then press F1
 
 DLL updates require a game restart. Wait for active model loads to finish before requesting reload. Global shortcuts and camera fade behavior are configured in `plugin/eff.ini`.
 
-For lower VRAM use, set `mod_texture_max_size=4096` or `2048` under `[Graphics]` in `plugin/eff.ini` and press F10. The default value, `0`, keeps the authored resolution. The limit skips larger levels from the Mod DDS's existing mip chain. A DDS with too few levels uses its smallest available mip and logs `insufficientMips=1`. Game-owned textures retain the game's settings.
+For lower VRAM use, set `mod_texture_max_size=4096` or `2048` under `[Graphics]` in `plugin/eff.ini` and press F10. The default value, `0`, keeps the authored resolution. The limit skips larger levels from the Mod DDS's existing mip chain. EFF keeps the smallest usable level and logs `capUnmet=1` if the chain is too short or the next level is smaller than a BC block. Game-owned textures retain the game's settings.
+
+For a BC5 or BC7 DDS whose base width or height is below four pixels, EFF uses the declared game texture and logs `[MOD-DDS-SOURCE-FALLBACK]`. Authors can re-export these textures with the updated Blender add-on or convert their DDS to RGBA8 with the original dimensions and mip levels.
+
+## How to report an issue
+
+1. **Save the log from the affected session.** Before restarting the game, copy `plugin/eff_log.txt` from the game installation. If you already restarted and `eff_log.previous.txt` exists, check whether it covers the affected session. For a crash, include the game's `Player.log` from the same session if available. Mention in the form if the log is empty or missing.
+2. **Search GitHub for the same problem.** If there's a matching issue, add your versions, steps, and logs there. Otherwise, sign in to GitHub, go to **Issues → New issue**, and choose **EFF runtime bug / 游戏内问题**. [Search existing issues](https://github.com/ssice-a/EFF/issues) · [Open the issue form](https://github.com/ssice-a/EFF/issues/new?template=runtime-bug.yml)
+3. **Fill in the form and submit it.** Include your EFF and game versions, affected Mod and scene, steps, expected and actual results, approximate time, and how often it happens. For an Ins crash or a visual issue, also include your operating system and GPU.
+
+Drag the log into the form's **Logs** field. You can also attach a screenshot or short recording. Review the attachments for local paths and Mod names before posting. The default log is enough for an initial report, even if the problem happened only once. If a maintainer asks for more detail, set `detailed=true` under `[Diagnostics]` in `plugin/eff.ini`, press F10, and save a fresh log after reproducing the issue.
 
 ## Author workflow
 

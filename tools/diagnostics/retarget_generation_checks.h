@@ -50,6 +50,35 @@ void RetiredGenerationRouteIndexRegression(){
  std::cout<<"PASS retired generation drops VFS index and prepared input routes after its last native proxy\n";
 }
 
+void DeadProxyObservationRegression(){
+ namespace D=DemandLoadingProbe;namespace S=StartupDependencies;
+ auto live=(void*)0xFEE183,dead=(void*)0xFEE184,manifest=(void*)0xFEE185;
+ auto graph=std::make_shared<const S::Names>();
+ auto manifestRef=RuntimeShapes::Ref::Make(manifest,true);
+ auto selection=std::make_shared<const D::SharedDependencySelection>();
+ auto proxy=RuntimeShapes::Ref::Make(dead,true);
+ S::snapshots.emplace(dead,S::Snapshot{proxy,manifestRef,2,graph});
+ S::snapshots.emplace(live,S::Snapshot{RuntimeShapes::Ref::Make(live,true),manifestRef,2,graph});
+ S::snapshotKeys.emplace(std::make_pair(manifest,2),live);
+ S::snapshotKeys.emplace(std::make_pair(manifest,3),dead);
+ D::nativeDependencyBindings.emplace(live,D::NativeDependencyBinding{RuntimeShapes::Ref::Make(live,true),1,selection});
+ D::nativeDependencyBindings.emplace(dead,D::NativeDependencyBinding{proxy,2,selection});
+ D::hasNativeDependencyBindings=true;
+ Test::handles.at(*proxy.handle)=nullptr;
+ S::PruneProxySnapshots();
+ Require(!S::snapshots.count(dead)&&!S::snapshotKeys.count({manifest,3})&&S::GraphFor(manifest,2)==graph,
+   "periodic pruning lost a live native snapshot or left a collected proxy in its reverse index");
+ S::snapshots.erase(live);S::snapshotKeys.erase({manifest,2});
+ D::PruneLocked();
+ Require(!D::nativeDependencyBindings.count(dead)&&D::NativeDependencySelection(live,1)==selection,
+   "periodic pruning left a collected native proxy binding or discarded a live selection");
+ Require(D::ClaimNativeDependencyRelease(live,selection)&&!D::NativeDependencySelection(live,1)&&
+   D::nativeDependencyBindings.count(live)&&!D::nativeDependencyBindings.at(live).selection&&
+   !D::ClaimNativeDependencyRelease(live,selection),"release retained the dependency closure or lost its duplicate guard");
+ D::NativeDependencySelection(live,1,true);
+ Require(!D::hasNativeDependencyBindings,"empty native proxy table retained the hot-path flag");
+}
+
 void DeferredSharedRetirementRegression(){
  namespace D=DemandLoadingProbe;
  auto state=std::make_shared<D::Manifest>();state->serial=0xFEE190;
@@ -112,6 +141,16 @@ void DeferredSharedRetirementRegression(){
      "deferred clear retired a reactivated native proxy");
    D::ObserveSharedRetire(state->object.Get(),key);CommitPendingReload();
    Require(shared->graph.Size()==0,"reactivated proxy did not release on its real final retirement");
+   auto second=input;second.key=key+1;second.name+="-second";
+   auto survivor=input;survivor.key=key+2;survivor.name+="-survivor";
+   shared->graph.Commit({input,second,survivor},{},{});
+   for(auto released:{key,second.key,survivor.key})D::MarkSharedProxyActive(shared,released);
+   const auto beforeBatch=shared->graph.Revision();
+   D::QueueSharedRetire(shared,key);D::QueueSharedRetire(shared,second.key);
+   CommitPendingReload();
+   Require(shared->graph.Revision()==beforeBatch+1&&shared->graph.Size()==1&&shared->graph.Contains(survivor.key),
+     "one native unload batch swept the shared graph multiple times or retired an active proxy");
+   D::ObserveSharedRetire(state->object.Get(),survivor.key);CommitPendingReload();
    // A negative query used to exit before the retirement scope guard existed.
    // Invoke that production entry without a frame pump hiding the omission.
    const auto miss=key+10;shared->targetDiscoveryMisses.try_emplace(miss);
@@ -453,7 +492,11 @@ void RemovedDependencyMeshGenerationRegression(bool externalMesh=false,bool fall
    if(externalMesh){
     uint64_t remoteAlias=0;EiemDemandSharedGraph::Input carrier;std::vector<uint64_t> inherited;
     Require(shared->bundleNamespace.Alias(0xFEE203,remoteAlias)&&shared->graph.Find(remoteAlias,carrier)&&shared->graph.Native(alias,inherited)&&
-      std::find(inherited.begin(),inherited.end(),remoteAlias)!=inherited.end(),"restored root lost its real cross-CAB Mesh dependency");
+      std::find(inherited.begin(),inherited.end(),0xFEE203)!=inherited.end()&&
+      std::find(inherited.begin(),inherited.end(),remoteAlias)==inherited.end(),"restored root did not cache the original cross-CAB Mesh dependency");
+    auto dependencies=D::SharedAdded(shared,dependencyManifest,alias,{},false,prototype.Get());
+    Require(std::find(dependencies.begin(),dependencies.end(),remoteAlias)!=dependencies.end(),
+      "restored root did not resolve the current generation's cross-CAB Mesh dependency");
     EiemNativeRandomAccess::Reader remote(carrier.view->Size(),[view=carrier.view](size_t at,unsigned char* out,size_t n){Require(view->ReadAt(at,out,n)==n,"remote Mesh input truncated");});
     const auto& remoteMember=remote.directory.members.at(0);auto fields=reader.Fields(member,layout,12,{"m_Mesh"});const auto& filter=layout.types.at(layout.objects.at(12).type);
     const auto& pointer=fields.at("m_Mesh");auto file=Integer(Child(filter,pointer,"m_FileID"));

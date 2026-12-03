@@ -1,3 +1,34 @@
+# EFF v2.0.24
+
+- Compiles Mod logic from INI rules for outfit switches, directional dissolve, character wetness and snow, and native secondary physics. To use existing Lua author windows, set `legacy_lua_panels=true` under `[Compatibility]` in `plugin/eff.ini`. Those windows can still read Mod parameters and invoke INI actions. Convert Lua gameplay logic using the [INI rules guide](https://github.com/ssice-a/EFF/blob/v2.0.24/docs/ini-rule-syntax.md).
+- Adds independent switches for outfit dissolve, rain and snow materials, and secondary physics under **Ins → Global Rules → Author panels**. The switches take effect immediately and retain their state across F10 and restarts. Outfit shortcuts still work with dissolve turned off. Install or update the [EFF-Functions `mod.ini`](https://raw.githubusercontent.com/ssice-a/EFF/v2.0.24/examples/EFF-Functions/mod.ini) at `plugin/mods/EFF-Functions/mod.ini` to use these controls.
+- Keeps outfit shortcuts scoped to Mods with a visible instance while instances of the same Mod share the selected state. Reused Renderers recover their native visibility when the previous Mod hid them.
+- Preserves native animation twist when the game's cloth solver writes to an EFF-created single-segment chain in character previews. Preview physics settings are validated when the Mod loads or reloads.
+- Finds actors embedded in cutscene prefabs through the game's Timeline animation bindings. Global secondary physics uses each bound actor's own skinned bones and releases chains when the actor leaves the Timeline.
+- Improves Ins recovery when Direct3D device initialization or readback fails.
+
+**Authors** can update EFF Blender through the continuous channel and re-export from their existing `.blend` projects to refresh exported resources and use the latest loading path.
+
+Cutscene physics passed offline binding, rebinding and retirement checks. The game confirmed both Timeline hooks at startup. Playback of an actual cutscene with an embedded actor is pending in-game verification.
+
+# EFF v2.0.23
+
+- Fixes missing modded models when the game drops an asynchronous Bundle operation before publishing the result. EFF hands the result back through the game's completion method once the original request is ready. Thanks to [Fall-of-Fall](https://github.com/Fall-of-Fall) for investigating the squad loading case in [#16](https://github.com/ssice-a/EFF/pull/16).
+- Fixes visibility controls when an already matched Part uses the original Mesh name, including Kay's outfit switch. Fixes authored cloth motion on character detail pages.
+- Lets authored animations play on matching NPCs and story models while dialogue, scene movement and facing stay under game control. The exported clip controls whether game IK can affect its pose.
+- Adds Lua logic scripts for shortcuts and live material, shape and animation controls. The sample functional Mod provides directional outfit dissolve and character-material wetness and snow. See the [Lua author guide](https://github.com/ssice-a/EFF/blob/v2.0.23/docs/lua-mod-logic.md).
+- Avoids submitting old BC5 and BC7 textures with a base side smaller than four pixels. The affected slot uses its declared game texture. The updated Blender exporter writes these narrow textures as RGBA8 with their original dimensions and mip levels.
+
+Download `EFF_v2.0.23_dll.zip` for Windows x64. Existing Format 3 packages can still be used. **Authors** can update EFF Blender through the continuous channel and re-export their original `.blend` projects to restore any narrow replacement DDS flagged by `[MOD-DDS-SOURCE-FALLBACK]` and enable the game's mip streaming for eligible textures.
+
+# EFF v2.0.22
+
+- Fixes a resource dependency lifetime issue that could leave a modded character missing after loading or pressing F10. Loaded bundles keep the dependency versions they acquired until the game releases them.
+- Keeps startup, F10, resource failures, and Ins panel initialization in the default log. Routine messages are written in batches, and the previous log segment is saved as `plugin/eff_log.previous.txt`.
+- Adds **Open log folder** and **Report an issue** to Ins settings. See the [issue reporting guide](https://github.com/ssice-a/EFF#如何提交-issue).
+
+Download `EFF_v2.0.22_dll.zip` for Windows x64. Existing Format 3 mods remain compatible. Authors can re-export their original Blender projects with the current EFF add-on to generate textures eligible for the game's mip streaming when the source texture uses it.
+
 # EFF v2.0.21
 
 - Reduces repeated asset lookups when loading characters and reuses prepared meshes, materials, and textures while the game still holds them. Story prefabs continue to match by logical resource path.

@@ -99,6 +99,7 @@ public:
   std::function<bool(const std::string&,const std::string&,bool)> requestAppearance;
   std::atomic<HWND> window{nullptr}, gameWindow{nullptr};
   std::filesystem::path guiSettingsPath;
+  std::string logDirectory;
   // Assigned before the UI worker starts; UI diagnostics never call Unity.
   std::function<void(const std::string&)> diagnostic;
 #ifdef EIEM_PANEL_TEST
@@ -152,7 +153,8 @@ public:
       }
       if(command.action==Action::GuiRequests&&last.action==command.action&&last.revision==command.revision&&last.scope==command.scope&&
          last.package==command.package&&command.requests.size()==1&&last.requests.size()==1&&
-         command.requests[0].operation==EiemCustomGui::Operation::Set&&last.requests[0].operation==command.requests[0].operation&&
+         (command.requests[0].operation==EiemCustomGui::Operation::Set||command.requests[0].operation==EiemCustomGui::Operation::SetMaterial)&&
+         last.requests[0].operation==command.requests[0].operation&&
          last.requests[0].name==command.requests[0].name){
         last.requests[0].value=command.requests[0].value;return true;
       }

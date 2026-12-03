@@ -1,6 +1,7 @@
 #pragma once
 #include "eiem_file_io.h"
 #include "eiem_keys.h"
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <vector>
@@ -31,11 +32,12 @@ struct Declaration {
     return gui;
   }
 };
-enum class Operation { Set, Invoke, Trigger, Play, Pause, Stop };
+enum class Operation { Set, Invoke, Trigger, Play, Pause, Stop, SetMaterial, TweenMaterial, ClearMaterial };
 struct Request {
   Operation operation;
   std::string name;
   double value = 0;
+  double seconds = 0;
 };
 using Requests = std::vector<Request>;
 

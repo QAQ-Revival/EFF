@@ -650,6 +650,145 @@ void KeySettingsChecks(){
   Require(EiemDirectory::KeySwitchEnabled("TRUE")&&!EiemDirectory::KeySwitchEnabled("0"),"INI key boolean parsing differs");
   std::cout<<"PASS per-Mod checkbox INI save, comments/BOM/CRLF preservation, restart/compiled control defaults, no resource rewrite, removed Mod save refusal\n";
 }
+void IniRenderRulesChecks(){
+  namespace R=EiemControlRenderRules;
+  auto catalog=std::make_shared<EiemDemandAuthorResources::Catalog>("examples/EFF-Functions");
+  auto functions=EiemDemandNativeAssembly::Author(std::move(catalog)).package;
+  functions.root=std::filesystem::temp_directory_path()/"eff-panel-fixture"/functions.id;
+  auto model=Make("IniRenderTarget");
+  std::string error;
+  model.parts["PartOutfit"].visible=EiemExpressionParser("$switch == 1",error).Parse();
+  const std::string source=R"ini([RuleObserveOutfit]
+on=parameter.changed($switch)
+when=event.source == "keyboard" && $switch == 1
+do=$shape = 0.5
+[RuleObserveShape]
+on=parameter.changed($shape)
+do=$shape = $shape + 0.125
+[RulePlay]
+on=key.press(F7)
+when=$switch == 2
+do=
+    $shape = 0.25
+    play Entry
+)ini";
+  const auto sections=ParseIni(Bytes(source.begin(),source.end()));
+  model.defaults["$speed"]=1;
+  ShapeAnimation clip;clip.id="Entry";clip.duration=1;clip.speedVariable="$speed";
+  model.shapeAnimations.emplace(clip.id,clip);
+  auto program=EiemControlProgram::Declare(sections,model.defaults,model.persistent);
+  EiemControlProgram::Compile(*program,sections,model.defaults,{"Entry"});
+  model.program=std::move(program);
+  auto offscreen=Make("OffscreenRuleTarget");
+  offscreen.parts=model.parts;
+  auto globalShortcut=Make("GlobalShortcut");
+  globalShortcut.targetIndex.clear();
+  panel.modsHidden=false;panel.open=false;physical=0;
+  Install({model,offscreen,globalShortcut,functions});
+  shortcutModelRendered=[](const std::string& id){return id=="IniRenderTarget";};
+  physical=VK_NUMPAD1;Frame(true,0);
+  Require(variables.at(offscreen.id).at("$switch")==0&&variables.at(globalShortcut.id).at("$switch")==1,
+          "a shared shortcut changed an offscreen outfit or suppressed a standalone shortcut");
+  shortcutModelRendered=[](const std::string&){return true;};
+  Frame(true,0);
+  Require(variables.at(offscreen.id).at("$switch")==0,"a model entering view replayed an already-held cycle key");
+  shortcutModelRendered=nullptr;
+  const auto& transition=partTransitions.at({model.id,"PartOutfit"});
+  Require(transition.visible&&transition.profiles->size()==4,"first native key did not use the global dissolve");
+  Require(variables.at(model.id).at("$shape")==.625,"legacy key failed to dispatch Rule cascade or Rule repeated itself");
+  const auto& profile=*transition.profiles->front();
+  Require(profile.cutoff&&profile.cutoff->worldSpace&&profile.cutoff->axis[1]==-1.f&&
+          profile.seconds==.78f&&profile.floats.at("_DissolveEmissiveEdge")==.08f,
+          "configured sweep or Shader values differ");
+  partTransitions.clear();
+  physical=0;panel.open=true;Queue(Action::Invoke,model.id,model.bindings.front().id);Frame();
+  Require(partTransitions.empty()&&variables.at(model.id).at("$switch")==2,
+          "keyboard-only dissolve applied to a panel shortcut or suppressed the change");
+  Queue(Action::Value,model.id,"$shape",.125);Frame();
+  Require(variables.at(model.id).at("$shape")==.25,"Ins input did not dispatch a parameter Rule");
+  panel.open=false;physical=VK_F7;Frame(true,0);
+  Require(animations.at(model.id).clips.at("Entry").playing,"conditional key Rule did not start the existing animation");
+  Install({model,functions},true);
+  Require(variables.at(model.id).at("$shape")==0,"F10 dispatched an input event during state migration");
+  panel.open=true;physical=0;
+  RefreshCharacterSurface();
+  Require(characterSurface==0,"disabled rule replaced native weather");
+  Queue(Action::Value,functions.id,"$weather_override",1);
+  Queue(Action::Value,functions.id,"$wetness_intensity",0);
+  Queue(Action::Value,functions.id,"$snow",1);
+  Frame();RefreshCharacterSurface();
+  Require(characterSurface==EnvironmentBits({0.f,.5f}),"INI did not set both channels or dropped an explicit zero");
+  Queue(Action::Value,functions.id,"$wetness",0);Frame();RefreshCharacterSurface();
+  Require(characterSurface==EnvironmentBits({{},.5f}),"disabled wetness did not release just that channel");
+  panel.modsHidden=true;RefreshCharacterSurface();
+  Require(characterSurface==0,"F11 left the surface override enabled");
+  panel.modsHidden=false;RefreshCharacterSurface();
+  Require(characterSurface==EnvironmentBits({{},.5f}),"F11 restore lost the surface override");
+  RefreshDissolveRules();
+  const auto originalProfile=renderRules.keyboardDissolves->front();
+  Queue(Action::Value,functions.id,"$dissolve_enabled",0);Frame();RefreshDissolveRules();RefreshCharacterSurface();
+  Require(!DissolveProfileActive(originalProfile)&&!renderRules.keyboardDissolves&&
+          characterSurface==EnvironmentBits({{},.5f})&&
+          functions.program->globalCloths.front().enabled->Evaluate(EffectiveValues(functions.id)),
+          "turning off dissolve affected another feature or left its transition active");
+  Install({model,functions},true);
+  Require(EffectiveValues(functions.id).at("$dissolve_enabled")==0,"F10 restored the default dissolve switch");
+  physical=VK_NUMPAD1;panel.open=false;Frame(true,0);
+  Require(partTransitions.empty()&&variables.at(model.id).at("$switch")==1,
+          "turning off dissolve suppressed the ordinary outfit shortcut");
+  physical=0;panel.open=true;Queue(Action::Value,functions.id,"$dissolve_enabled",1);Frame(true,0);
+  physical=VK_NUMPAD1;panel.open=false;Frame(true,0);
+  Require(variables.at(model.id).at("$switch")==2&&!partTransitions.at({model.id,"PartOutfit"}).visible,
+          "reenabling dissolve did not restore the outfit transition");
+  Install({model});RefreshCharacterSurface();RefreshDissolveRules();
+  Require(characterSurface==0&&!renderRules.keyboardDissolves,"removed INI rules retained shader outputs");
+  panel.open=false;
+  std::cout<<"PASS INI rules: legacy key and Ins events, bounded cascades, animation action, F10 migration, directional dissolve, surface channels and F11\n";
+}
+void WeatherRenderingChecks(){
+  using namespace RuntimeCharacterSurface;
+  slot=2;component=0;wetShift=ChannelShift(24,8);snowShift=ChannelShift(32,8);
+  bool rejected=false;
+  try{ChannelShift(32,0);}catch(const std::exception&){rejected=true;}
+  Require(rejected,"out-of-range character surface channel accepted");
+  mainThread=GetCurrentThreadId();
+  std::array<PerDraw,3> character{},scenery{};
+  il2cpp_gchandle_get_target=[](uint32_t)->void*{return nullptr;};
+  // A deterministic weak reference lets the native setter seam identify the character.
+  static void* aliveRenderer=nullptr;aliveRenderer=&character;
+  il2cpp_gchandle_get_target=[](uint32_t handle)->void*{return handle==1?aliveRenderer:nullptr;};
+  RuntimeShapes::Ref reference;
+  reference.handle=std::make_shared<uint32_t>(1);
+  outputs.emplace(&character,Output{reference,0x2b352084});
+  RuntimeCharacterSurface::read=[](void* renderer,int index,PerDraw* value){
+    *value=(*static_cast<std::array<PerDraw,3>*>(renderer))[index];
+  };
+  originalWrite=[](void* renderer,int index,const PerDraw* value){
+    (*static_cast<std::array<PerDraw,3>*>(renderer))[index]=*value;
+  };
+  overlay=Decode(EnvironmentBits({1.f,0.f}));
+  const PerDraw native{0x2b352084,0x3f800000,0x40000000,0x40400000};
+  Set(&character,slot,&native);
+  Set(&character,1,&native);
+  Set(&scenery,slot,&native);
+  Require(character[slot]==PerDraw{0x00ff2084,native[1],native[2],native[3]}&&
+          character[1]==native&&scenery[slot]==native,"character overlay changed unrelated render data");
+  const PerDraw gameUpdate{0x9a76e502,native[1],native[2],0x40a00000};
+  Set(&character,slot,&gameUpdate);
+  auto snowOnly=Decode(EnvironmentBits({{},.5f}));
+  Apply(&character,outputs.at(&character),snowOnly,overlay.mask);
+  Require(character[slot]==PerDraw{0x8076e502,gameUpdate[1],gameUpdate[2],gameUpdate[3]},
+          "releasing wetness did not restore the latest native value");
+  Apply(&character,outputs.at(&character),{},snowOnly.mask);
+  Require(character[slot]==gameUpdate,"disabling the overlay did not restore the latest native draw data");
+  Require(IsCharacter("Assets/Beyond/DynamicAssets/Gameplay/Prefabs/UIModels/chr_0031_mifu_uimodel.prefab")&&
+          IsCharacter("Assets/Beyond/DynamicAssets/Gameplay/Actors/PostModels/Characters/chr_0031_mifu_postmodel.prefab")&&
+          !IsCharacter("Assets/Beyond/DynamicAssets/Gameplay/Prefabs/Effects/rain.prefab"),
+          "character owner scope differs between detail page, world and effects");
+  outputs.clear();overlay={};originalWrite=nullptr;RuntimeCharacterSurface::read=nullptr;
+  il2cpp_gchandle_get_target=nullptr;
+  std::cout<<"PASS character per-draw wetness and snow preserve and restore native values\n";
+}
 void CustomGuiChecks(){
   using Op=EiemCustomGui::Operation;
   Require(EiemKeyChordMatches({VK_INSERT,MOD_CONTROL},MOD_CONTROL)&&
@@ -665,7 +804,8 @@ void CustomGuiChecks(){
   EiemControlProgram::Action action;action.id="ActionCostume";
   EiemControlProgram::Instruction assign;assign.target="$shape";
   assign.expression=EiemControlProgram::Expression("$shape + 0.25",p.defaults,"GUI test");
-  action.code.push_back(assign);program->actions.emplace(action.id,action);p.program=program;
+  action.code.push_back(assign);program->actions.emplace(action.id,action);
+  EiemControlProgram::PrepareExecutable(*program,p.defaults,{});p.program=program;
   auto second=p;second.id="AnotherGui";second.root=p.root.parent_path()/second.id;
   panel.Close();Install({p,second});
   EiemControlPanel::GuiShortcuts shortcuts;
@@ -787,13 +927,17 @@ void GraphicsRecoveryChecks(){
   Require(owner!=nullptr,"graphics fixture owner missing");
   {
     EiemControlPanel::Store store;store.gameWindow=owner;store.Publish(panel.Read());store.open=true;
-    bool attemptedComposition=false;
+    unsigned attemptedSwapChains=0;
     store.diagnostic=[&](const std::string& message){
-      if(message=="stage=composition-create")attemptedComposition=true;
+      if(message=="stage=composition-create")++attemptedSwapChains;
+    };
+    store.graphicsFailure=[&](const char* stage){
+      if(std::string(stage)!="hwnd-swap")return S_OK;
+      ++attemptedSwapChains;
+      return DXGI_ERROR_UNSUPPORTED;
     };
     EiemControlPanel::Window window(store);
-    Require(window.Create(),"default panel graphics initialization failed");
-    Require(!attemptedComposition,"first Ins open entered the DirectComposition initialization that faulted in the game");
+    Require(window.Create()&&attemptedSwapChains==0,"Ins depends on a DXGI swap chain in the game process");
     for(int i=0;i<8;++i){
       window.Tick();
       Require(IsWindowVisible(window.Handle()),"Ins failed to show on open");
@@ -805,35 +949,34 @@ void GraphicsRecoveryChecks(){
   }
   {
     EiemControlPanel::Store store;store.gameWindow=owner;store.Publish(panel.Read());store.open=true;
-    unsigned deviceAttempts=0,firstPresents=0;
-    bool warpReady=false;
+    unsigned deviceAttempts=0,firstPaints=0;
+    bool hardwareReady=false;
     store.diagnostic=[&](const std::string& message){
-      if(message=="stage=first-present-returned")++firstPresents;
-      if(message=="stage=ready backend=hwnd driver=warp")warpReady=true;
+      if(message=="stage=first-paint-returned")++firstPaints;
+      if(message=="stage=ready backend=gdi driver=hardware")hardwareReady=true;
     };
     store.graphicsFailure=[&](const char* stage){
       if(std::string(stage)=="device-create"&&++deviceAttempts==1)return E_FAIL;
       return S_OK;
     };
     EiemControlPanel::Window window(store);Require(window.Create(),"compatible backend was not selected");
-    Require(deviceAttempts==2&&warpReady,"hardware failure did not select WARP");
+    Require(deviceAttempts==2&&hardwareReady,"WARP failure did not select offscreen hardware rendering");
     for(int i=0;i<3;++i)window.Tick();
-    Require(firstPresents==1,"first-present diagnostics did not match the panel's visible transition");
+    Require(firstPaints==1,"first-paint diagnostics did not match the panel's visible transition");
   }
   EiemControlPanel::Store store;store.gameWindow=owner;store.Publish(panel.Read());store.open=true;
-  std::atomic_bool failPresent{true},warpPresented{false};bool warpReady=false;
+  std::atomic_bool failReadback{true},repainted{false};
   store.diagnostic=[&](const std::string& message){
-    if(message=="stage=ready backend=hwnd driver=warp")warpReady=true;
-    if(message=="stage=first-present-returned"&&warpReady)warpPresented=true;
+    if(message=="stage=first-paint-returned")repainted=true;
   };
-  store.graphicsFailure=[&](const char* stage){return std::string(stage)=="present"&&failPresent.exchange(false)?DXGI_ERROR_DEVICE_REMOVED:S_OK;};
+  store.graphicsFailure=[&](const char* stage){return std::string(stage)=="frame-readback"&&failReadback.exchange(false)?DXGI_ERROR_DEVICE_REMOVED:S_OK;};
   std::thread worker([&]{EiemControlPanel::Window::Run(&store);});
   auto until=GetTickCount64()+15000;
-  while(GetTickCount64()<until&&!warpPresented){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(10);}
-  bool recovered=warpPresented&&!store.failed&&store.window&&store.open;
+  while(GetTickCount64()<until&&!repainted){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(10);}
+  bool recovered=repainted&&!failReadback&&!store.failed&&store.window&&store.open;
   store.stopping=true;worker.join();DestroyWindow(owner);
   Require(recovered,"device loss did not recreate the panel through compatible presentation");
-  std::cout<<"PASS first Ins open and repeated toggles use HWND, hardware failure falls back to WARP, Present device loss recreates the open panel\n";
+  std::cout<<"PASS Ins opens without a DXGI swap chain, WARP failure selects offscreen hardware, readback device loss recreates the open panel\n";
 }
 const unsigned char guiTestPng[]={
   0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,
@@ -1036,6 +1179,8 @@ void WindowChecks(bool demo) {
   Click(window.TestRect(Action::Invoke,"other",u8"外套切换组"));
   Require(variables.at("other").at("$switch")==1&&variables.at("lizhiyan").at("$switch")==0,"ImGui cycle button not isolated");
   Tab("parameters");
+  Click(window.TestRect(Action::BrowseCharacter,"parameter-mod"));
+  Click(window.TestRect(Action::BrowseCharacter,"parameter-mod","other"));
   auto before=variables.at("other").at("$shape");Click(window.TestRect(Action::Value,"other","$shape"));
   auto value=variables.at("other").at("$shape");Require(value>=0&&value<=1&&value!=before,"ImGui shape slider not wired");
   Click(window.TestRect(Action::Value,"other","$shape##number"));
@@ -1063,7 +1208,7 @@ void WindowChecks(bool demo) {
     SetForegroundWindow(handle);SendMessageW(handle,WM_ENTERSIZEMOVE,0,0);SendMessageW(handle,WM_TIMER,1,0);SendMessageW(handle,WM_EXITSIZEMOVE,0,0);
     if(GetForegroundWindow()!=handle)window.Tick(handle);
     GetClientRect(handle,&client);
-    Require(window.TestBufferSize()==std::make_pair(UINT(client.right),UINT(client.bottom)),"native drag did not resize the swap-chain backbuffer");
+    Require(window.TestBufferSize()==std::make_pair(UINT(client.right),UINT(client.bottom)),"native drag did not resize the offscreen frame");
     Require(window.TestBackgroundAlpha()==255,"resized INS background does not cover the enlarged client area opaquely");
     Pump();auto button=window.TestRect(Action::Invoke,"other",u8"外套切换组");
     Require(button.right<=client.right&&button.right-button.left>client.right-90,"button failed to follow resized client width");
@@ -1343,6 +1488,6 @@ int main(int argc,char** argv) {
   std::cout.setf(std::ios::unitbuf);
   _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
   if(argc==3&&std::string(argv[1])=="--animation-package")try{auto p=EiemDirectory::Load(std::filesystem::u8path(argv[2]));Require(p.shapeAnimations.size()==1,"Python animation package lost clips");const auto& clip=p.shapeAnimations.begin()->second;Require(clip.label==u8"翅膀运动"&&clip.key.vk==VK_F6&&clip.duration==1&&clip.tracks.size()==1,"Python/C++ animation fields differ");EiemOfflinePackage::Writer writer;EiemOfflinePackage::WriteAuthor(writer,p);EiemOfflinePackage::Reader reader{writer.b};auto roundtrip=EiemOfflinePackage::ReadAuthor(reader,p.root.parent_path());Require(reader.p==writer.b.size()&&roundtrip.shapeAnimations.size()==1&&roundtrip.shapeAnimations.begin()->second.tracks==clip.tracks,"compiled author animation roundtrip");std::cout<<"PASS Python/C++ animation package and offline author roundtrip\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
-  try {if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::SavedPreferencesChecks();TestPanel::KeySettingsChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
+  try {if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::SavedPreferencesChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
   catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

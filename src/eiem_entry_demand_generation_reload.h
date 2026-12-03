@@ -361,7 +361,7 @@ void Prepare(bool toggle=false,bool readConfig=true) {
         DemandLoadingProbe::ApplyAppearance(*selected);
         DemandLoadingProbe::RefreshGenerationDelta(*selected,previous.get());
         candidate->generation=std::move(selected);
-      }else candidate->generation=DemandLoadingProbe::BuildInstalledGeneration({},candidate->config.modTextureMaxSize,choices);
+      }else candidate->generation=DemandLoadingProbe::BuildInstalledGeneration({},candidate->config.modTextureMaxSize,choices,candidate->config.legacyLuaPanels);
     }
     Require(bool(candidate->generation),"Format 3 F10 candidate generation is absent");
     Require(DemandLoadingProbe::InstalledGenerationFilesUnchanged(*candidate->generation),
@@ -537,6 +537,7 @@ void Commit(std::shared_ptr<Prepared> candidate) {
   auto installed=DemandLoadingProbe::CurrentInstalledGeneration();
   const bool reuseResources=installed&&!candidate->generation->delta.changed&&
     installed->snapshot==candidate->generation->snapshot&&
+    installed->legacyLuaPanels==candidate->generation->legacyLuaPanels&&
     installed->appearanceChoices==candidate->generation->appearanceChoices;
   const auto& resources=reuseResources?installed:candidate->generation;
   RuntimeControls::State controls=RuntimeControls::PrepareInstalled(candidate->generation->packages,candidate->generation->standalone,candidate->config);
@@ -945,7 +946,10 @@ void ResumeDeferredPrefabRetries() {
 
 void Frame() {
   std::shared_ptr<Prepared> candidate;
-  if(!active){std::lock_guard<std::mutex> lock(mutex);candidate.swap(pending);
+  // Leave a pending appearance/reload request queued until native story setup
+  // and cleanup finish. A transaction that has released an owner must settle.
+  const bool story=RuntimeControls::storyOwnsAnimation;
+  if(!active&&!story){std::lock_guard<std::mutex> lock(mutex);candidate.swap(pending);
     if(candidate)committing=Committing{candidate->generation,candidate->modsHidden};}
   if(candidate){
     try{
@@ -963,23 +967,27 @@ void Frame() {
     std::lock_guard<std::mutex> lock(mutex);committing.reset();
   }
   if(!RuntimeShapes::Main())return;
-  ResumeDeferredPrefabRetries();
+  if(!story)ResumeDeferredPrefabRetries();
   if(!active)return;
   PollUIPaths();
   const auto now=GetTickCount64();
-  if(!staggerVisibilityRelease)for(auto& batch:reloads)
+  if(!story&&!staggerVisibilityRelease)for(auto& batch:reloads)
     if(batch.owners.empty())ReleaseScheduledPath(batch,now);
   std::vector<PathReload*> turn;
   for(size_t i=0;i<reloads.size();++i){
     if(cursor>=reloads.size())cursor=0;
     auto& batch=reloads[cursor++];
     if(batch.prefabRetryAt&&now<batch.prefabRetryAt)continue;
-    turn=RelatedPaths(batch);
+    auto related=RelatedPaths(batch);
+    // Let an already started dependency group finish, while keeping unrelated
+    // actors and idle Prefabs out of the reload until the story hands back.
+    if(story&&std::none_of(related.begin(),related.end(),[](const auto* path){return path->rawCaptured;}))continue;
+    turn=std::move(related);
     for(auto* path:turn)ReleaseScheduledPath(*path,now);
     break;
   }
   size_t ownerCount=0,settled=0,failed=0,failedPaths=0,settledPaths=0;
-  for(auto& batch:reloads)if(!batch.failed&&!batch.cacheInvalidated&&batch.prefabBlockedSince&&
+  for(auto& batch:reloads)if((!story||batch.rawCaptured)&&!batch.failed&&!batch.cacheInvalidated&&batch.prefabBlockedSince&&
       now-batch.prefabBlockedSince>=kPrefabProxyWaitTimeoutMs){
     const auto exponent=std::min(batch.prefabDeferredRetries,5u);
     const auto retryDelay=std::min<ULONGLONG>(30000,kPrefabProxyDeferredRetryMs<<exponent);

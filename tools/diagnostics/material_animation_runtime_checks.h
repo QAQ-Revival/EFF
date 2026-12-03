@@ -8,7 +8,16 @@ std::map<void*,std::vector<void*>> extraMaterials;
 void* nativeOverlay=reinterpret_cast<void*>(0xBD10);
 std::set<void*> materialClones;unsigned nextMaterial=0;
 std::map<void*,bool> rendererVisibility;
-unsigned writes=0,materialReads=0;int propertyId=42;unsigned char empty=0;
+std::map<void*,std::set<std::string>> keywords;
+std::map<std::string,int> dissolveProperties{{"_Progress",51},{"_OtherProgress",52},{"_Cutoff",53},{"_Direction",54}};
+std::array<float,6> dissolveBounds{4,10,0,2,1,1};
+std::array<float,16> dissolveTransform{2,0,0,0, 0,2,0,0, 0,0,2,0, 0,0,0,1};
+unsigned char keywordEnabled=0;uint32_t keywordIndex=0,keywordCount=2;
+std::map<void*,void*> dissolveMask;
+std::set<void*> inactiveDissolveObjects, forcedOffDissolveRenderers;
+std::set<void*> renderedObjects;
+int shadowMode=1;
+unsigned writes=0,materialReads=0,failMaskReads=0;int propertyId=42;unsigned char empty=0;
 void* Invoke(void* method,void* self,void** args,void** error){
  auto m=uintptr_t(method);if(m<1000)return EffectTest::Invoke(method,self,args,error);*error=nullptr;
  Require(GetCurrentThreadId()==EffectTest::unityThread,"material worker called Unity");
@@ -18,8 +27,9 @@ void* Invoke(void* method,void* self,void** args,void** error){
   if(extra!=extraMaterials.end())materials.insert(materials.end(),extra->second.begin(),extra->second.end());
   return Test::Array(materials);
  }
- if(m==1001)return &Test::yes;if(m==1002)return &propertyId;if(m==1003)return nullptr;
- if(m==1004){blocks[args[0]]=slots[self];return nullptr;}if(m==1005){blocks[args[0]]=globals[self];return nullptr;}
+ if(m==1001)return &Test::yes;if(m==1002){auto property=dissolveProperties.find(String(args[0]));return property==dissolveProperties.end()?&propertyId:&property->second;}if(m==1003)return nullptr;
+ if(m==1004){blocks[args[0]]=slots[self];vectors[args[0]]=slotVectors[self];return nullptr;}
+ if(m==1005){blocks[args[0]]=globals[self];vectors[args[0]].clear();return nullptr;}
  if(m==1006){empty=blocks[self].empty();return &empty;}
  if(m==1007){blocks[self][*(int*)args[0]]=*(float*)args[1];return nullptr;}
  if(m==1008){blocks[self]=blocks[args[0]];return nullptr;}
@@ -31,6 +41,23 @@ void* Invoke(void* method,void* self,void** args,void** error){
  if(m==1014){Require(materialClones.count(self),"animation mutated a shared source Material");return nullptr;}
  if(m==1015){Require(materialClones.count(self),"animation reset a shared source Material");materialVectors[self]=materialVectors[args[0]];return nullptr;}
  if(m==1016){auto offset=32+sizeof(void*)*size_t(*(int*)args[1]);memcpy(static_cast<unsigned char*>(self)+offset,args,sizeof(void*));return nullptr;}
+ if(m==1017)return (void*)0xBD11;
+ if(m==1018)return il2cpp_string_new("Fixture/Character");
+ if(m==1019||m==1020){Require(materialClones.count(self),"dissolve changed a shared Material");auto name=String(args[0]);if(m==1019)keywords[self].insert(name);else keywords[self].erase(name);return nullptr;}
+ if(m==1021){keywordEnabled=keywords[self].count(String(args[0]))!=0;return &keywordEnabled;}
+ if(m==1022)return &shadowMode;
+ if(m==1023){const auto name=String(args[1]);keywordIndex=name=="FIRST"?0:name=="SECOND"?1:2;return &keywordIndex;}
+ if(m==1024)return &keywordCount;
+ if(m==1025)return dissolveBounds.data();
+ if(m==1026){Require(self==Test::newRenderer,"cutoff sampled an unrelated renderer");return (void*)0xBD12;}
+ if(m==1027){Require(self==(void*)0xBD12,"cutoff did not use the local renderer transform");return dissolveTransform.data();}
+ if(m==1028){Require(materialClones.count(self),"dissolve mask changed a shared Material");dissolveMask[self]=args[1];return nullptr;}
+ if(m==1029)return nullptr;
+ if(m==1030)return self;
+ if(m==1031)return inactiveDissolveObjects.count(self)?&Test::no:&Test::yes;
+ if(m==1032)return forcedOffDissolveRenderers.count(self)?&Test::yes:&Test::no;
+ if(m==1033){if(failMaskReads){--failMaskReads;throw std::runtime_error("mask read failed");}return Test::resourceSource;}
+ if(m==1034)return renderedObjects.count(self)?&Test::yes:&Test::no;
  throw std::runtime_error("unexpected material fixture method");
 }
 void Checks(){
@@ -109,6 +136,59 @@ void Checks(){
  M::Frame();Require(writes==frozenWrites&&materialReads==frozenReads,"paused/constant material animation repeated native material reads or block writes");RuntimeControls::animations[b.id].output.clear();RuntimeControls::Changed(b.id);M::Frame();
  auto before=writes;M::Frame();Require(writes==before,"idle material player kept rewriting native blocks");
  M::Forget(Test::oldRenderer);M::Forget(Test::newRenderer);
+ // An original renderer with no RuntimeMaterials binding can still consume a
+ // global rule. A mapped renderer keeps its author block under that rule.
+ namespace O=RuntimeMaterialOverrides;
+ FullResourceReload::api.shader=(void*)1017;
+ auto nameMethod=RuntimeShapes::api.name;RuntimeShapes::api.name=(void*)1018;
+ const auto componentsMethod=FullResourceReload::api.components;
+ FullResourceReload::api.components=(void*)5;
+ EiemControlRenderRules::MaterialOverride globalRule;
+ globalRule.shader="Fixture/Character";globalRule.property="_Threshold";globalRule.values[0]=.8f;
+ globalRule.path="assets/original.prefab";
+ auto originalRenderer=Test::unrelatedRenderer;
+ globals[originalRenderer]={{42,3},{99,21}};
+ auto& originalPart=FullResourceReload::liveParts[Test::unrelatedPart];
+ originalPart.part=RuntimeShapes::Ref::Make(Test::unrelatedPart,true);
+ originalPart.root=RuntimeShapes::Ref::Make(Test::unrelatedRoot,true);
+ originalPart.path="Assets/Original.prefab";
+ RuntimeControls::materialOverrides={globalRule};++RuntimeControls::materialOverrideRevision;
+ O::Frame();
+ Require(slots[originalRenderer].at(42)==.8f&&slots[originalRenderer].at(99)==21&&!M::bound.count(originalRenderer),
+         "global material override depended on a character Mod or lost the native global block");
+ blocks[gameBlock]={{42,5},{99,27}};
+ M::SetSlot(originalRenderer,gameBlock,0);
+ M::GetSlot(originalRenderer,readback,0);
+ Require(slots[originalRenderer].at(42)==.8f&&slots[originalRenderer].at(99)==27&&blocks[readback].at(42)==5,
+         "global overlay overwrote the game's slot baseline");
+ M::SetSlot(originalRenderer,nullptr,0);
+ blocks[gameBlock]={{42,6},{99,32}};
+ M::SetGlobal(originalRenderer,gameBlock);
+ Require(slots[originalRenderer].at(42)==.8f&&slots[originalRenderer].at(99)==32,
+         "global override did not track a native clear and subsequent global update");
+ auto initialWrites=writes;
+ O::Frame();Require(writes==initialWrites,"unchanged global overrides rewrote slot blocks");
+ RuntimeControls::materialOverrides.front().values[0]=.9f;++RuntimeControls::materialOverrideRevision;
+ O::Frame();Require(slots[originalRenderer].at(42)==.9f&&writes==initialWrites+1,
+                   "global slider reinstalled unrelated slot baselines");
+ auto beforeOwnerChange=writes;
+ auto originalBaseline=O::renderers.at(originalRenderer).slots.at(0).baseline.Get();
+ FullResourceReload::liveMaterialClones[Test::restoredRoot]={
+   RuntimeShapes::Ref::Make(Test::restoredRoot,true),"assets/unrelated.prefab"};
+ ++FullResourceReload::materialCloneRevision;
+ O::Frame();
+ Require(writes==beforeOwnerChange&&O::renderers.at(originalRenderer).slots.at(0).baseline.Get()==originalBaseline,
+         "an unrelated model load rebuilt a live renderer's global override");
+ FullResourceReload::liveMaterialClones.erase(Test::restoredRoot);++FullResourceReload::materialCloneRevision;
+ O::Frame();
+ Require(writes==beforeOwnerChange,"an unrelated model release rewrote a live renderer's global override");
+ FullResourceReload::liveParts.erase(Test::unrelatedPart);++FullResourceReload::ownerRevision;
+ O::Frame();
+ Require(slots[originalRenderer].empty()&&globals[originalRenderer].at(42)==6,
+         "global material override failed to restore the native global block");
+ RuntimeControls::materialOverrides.clear();++RuntimeControls::materialOverrideRevision;O::Frame();
+ FullResourceReload::api.components=componentsMethod;
+ RuntimeShapes::api.name=nameMethod;
  // The world pool can return all LOD children even when one material slot
  // is unavailable. The remaining children must still join the control set.
  auto savedSpecs=RuntimeShapes::specs;
@@ -159,8 +239,249 @@ void Checks(){
  queue(EiemControlPanel::Action::Invoke,toggle.id);
  RuntimeShapes::ApplyOutputs(1);
  Require(rendererVisibility.at(Test::oldRenderer)&&rendererVisibility.at(Test::newRenderer),"panel switch left a LOD hidden");
+ // Transition arbitration and retirement use the real Renderer/slot adapters.
  M::SetMaterial(Test::newRenderer,Test::material);
  RuntimeControls::panel.open=false;
+ const auto oldShader=FullResourceReload::api.shader;
+ const auto oldName=RuntimeShapes::api.name;
+ FullResourceReload::api.shader=(void*)1017;RuntimeShapes::api.name=(void*)1018;
+ M::api.keywordOn=(void*)1019;M::api.keywordOff=(void*)1020;M::api.keywordEnabled=(void*)1021;
+ M::api.shadowMode=(void*)1022;M::api.keywordIndex=(void*)1023;M::api.keywordCount=(void*)1024;
+ auto makeProfile=[](const char* keyword,const char* property){
+   auto profile=std::make_shared<EiemControlRenderRules::Dissolve>();profile->shader="Fixture/Character";
+   profile->keyword=keyword;profile->progress=property;profile->seconds=.25f;return profile;
+ };
+ auto unsupported=makeProfile("UNDECLARED","_Progress"),firstProfile=makeProfile("FIRST","_Progress"),secondProfile=makeProfile("SECOND","_OtherProgress");
+ auto change=[&](bool visible,RuntimeControls::DissolveProfiles profiles,bool nativeRefresh=false){
+   RuntimeControls::variables.at(a.id).at("$shown")=visible;RuntimeControls::Changed(a.id);
+   RuntimeControls::partTransitions[{a.id,bar.part}]={visible,std::make_shared<const RuntimeControls::DissolveProfiles>(std::move(profiles))};
+   if(nativeRefresh){
+    RuntimeShapes::SetEnabled(Test::newRenderer,true);
+    Require(rendererVisibility.at(Test::newRenderer),
+            "native enable refresh hid the part before the dissolve started");
+   }
+   RuntimeShapes::ApplyVisibility(Test::newRenderer,RuntimeShapes::bound.at(Test::newRenderer),bar,true);
+ };
+ const auto renderer=Test::newRenderer;
+ M::DissolveFrame(0);
+ RuntimeControls::animations[a.id].output["$a"]=.25;RuntimeControls::Changed(a.id);M::Frame();
+ const auto dissolveCopy=assignedMaterials.at(renderer);
+ RuntimeControls::DissolveProfiles candidates;
+ for(int i=0;i<9;++i){
+   auto other=makeProfile("FIRST","_Progress");other->shader="Fixture/Other";
+   candidates.push_back(std::move(other));
+ }
+ candidates.insert(candidates.end(),{unsupported,firstProfile,secondProfile});
+ change(false,std::move(candidates));M::DissolveFrame(.125);
+ Require(M::DissolveVisibility(renderer)==true&&rendererVisibility.at(renderer)&&slots.at(renderer).at(51)==.5f&&
+         keywords.at(dissolveCopy)==std::set<std::string>{"FIRST"},"compatible primary dissolve was not selected");
+ change(true,{secondProfile});
+ Require(M::bound.at(renderer).dissolve->amount==.5f&&keywords.at(dissolveCopy)==std::set<std::string>{"SECOND"}&&
+         !slots.at(renderer).count(51)&&assignedMaterials.at(renderer)==dissolveCopy,"reversal restarted progress or retained the previous recipe");
+ M::DissolveFrame(.25);
+ Require(!M::DissolveVisibility(renderer)&&keywords.at(dissolveCopy).empty()&&slots.at(renderer).at(42)==.25f&&
+         assignedMaterials.at(renderer)==dissolveCopy,"dissolve completion lost the running material animation");
+ M::api.rendererBounds=(void*)1025;M::api.setVector=(void*)1009;
+ const auto oldTransform=RuntimeShapes::api.transform,oldLocalToWorld=RuntimeShapes::api.localToWorld;
+ RuntimeShapes::api.transform=(void*)1026;RuntimeShapes::api.localToWorld=(void*)1027;
+ auto sweep=makeProfile("FIRST","_Progress");
+ sweep->visible=sweep->hidden=.2f;
+ sweep->cutoff=EiemControlRenderRules::Dissolve::Cutoff{"_Cutoff","_Direction",{0,-1,0},.125f};
+ change(false,{sweep},true);
+ Require(slots.at(renderer).at(53)==-8.75f&&slots.at(renderer).at(51)==.2f&&
+         slotVectors.at(renderer).at(54)==M::Components{0,-1,0,0}&&
+         materialVectors.at(dissolveCopy).at(54)==M::Components{0,-1,0,0},
+         "directional dissolve did not begin outside the local mesh bounds");
+ M::DissolveFrame(.125);
+ Require(slots.at(renderer).at(53)==-10&&slots.at(renderer).at(51)==.2f,
+         "directional dissolve did not sweep the midpoint at a fixed noise threshold");
+ change(true,{sweep});
+ Require(slots.at(renderer).at(53)==-10,"directional dissolve jumped on reversal");
+ dissolveBounds[1]=12;
+ M::DissolveFrame(.0625);
+ Require(slots.at(renderer).at(53)==-11.375f,"directional reversal did not track the moving renderer");
+ M::DissolveFrame(.25);
+ Require(!M::DissolveVisibility(renderer)&&!slots.at(renderer).count(53)&&!slotVectors.at(renderer).count(54)&&
+         !materialVectors.at(dissolveCopy).count(54),"directional dissolve left overlays after completion");
+ auto opposite=std::make_shared<EiemControlRenderRules::Dissolve>(*sweep);
+ opposite->cutoff->reverse=true;
+ dissolveTransform={0,2,0,0, -2,0,0,0, 0,0,2,0, 8,9,0,1};
+ change(false,{opposite});
+ Require(slots.at(renderer).at(53)==1.5f&&slotVectors.at(renderer).at(54)==M::Components{1,0,0,0},
+         "cutoff did not project the rotated axis or select the opposite endpoint");
+ M::DissolveFrame(.25);
+ change(true,{firstProfile});M::DissolveFrame(.25);
+  auto worldSweep=std::make_shared<EiemControlRenderRules::Dissolve>(*sweep);
+  worldSweep->cutoff->worldSpace=true;
+  change(false,{worldSweep},true);
+  Require(slots.at(renderer).at(53)==-10.75f&&slotVectors.at(renderer).at(54)==M::Components{0,-1,0,0},
+          "world cutoff followed the rotated Renderer instead of starting below its world bounds");
+  M::DissolveFrame(.125);
+  Require(slots.at(renderer).at(53)==-12&&rendererVisibility.at(renderer),
+          "world cutoff did not sweep the world midpoint while the Renderer was visible");
+  M::DissolveFrame(.125);
+  Require(!rendererVisibility.at(renderer)&&!M::DissolveVisibility(renderer),"world cutoff did not hide at completion");
+  change(true,{firstProfile});M::DissolveFrame(.25);
+  const bool priorLoader=FullResourceReload::enabled;
+  const auto priorDone=Test::done;
+  FullResourceReload::enabled=true;
+  M::dissolveTextureType=RuntimeShapes::Ref::Make((void*)0xBD13,false);
+  M::api.texture=(void*)1028;M::api.blockTexture=(void*)1029;
+  auto masked=std::make_shared<EiemControlRenderRules::Dissolve>(*worldSweep);
+  masked->texture="assets/test-dissolve.png";masked->mask="_Mask";
+  Test::done=0;
+  const auto requests=Test::leaseRequests;
+  change(false,{masked});
+  Require(rendererVisibility.at(renderer)&&keywords.at(dissolveCopy).empty()&&Test::leaseRequests==requests+1,
+          "cold mask skipped the first switch's dissolve or used a material before it was ready");
+  M::DissolveFrame(.125);
+  Require(rendererVisibility.at(renderer)&&!slots.at(renderer).count(53),
+          "waiting for the mask changed the rendered state");
+  Test::done=1;
+  M::DissolveFrame(.125);
+  Require(rendererVisibility.at(renderer)&&slots.at(renderer).at(53)==-10.75f&&
+          dissolveMask.at(dissolveCopy)==Test::resourceSource,
+          "first switch did not start the dissolve from its original endpoint when the mask arrived");
+  M::DissolveFrame(.125);
+  Require(slots.at(renderer).at(53)==-12,"mask load time advanced the dissolve clock");
+  M::DissolveFrame(.125);
+  Require(!rendererVisibility.at(renderer),"first switch never applied its final visibility");
+  change(true,{masked});
+  Require(rendererVisibility.at(renderer)&&Test::leaseRequests==requests+1,"warm mask was not reused immediately");
+  M::DissolveFrame(.25);
+  change(false,{firstProfile});M::DissolveFrame(.25);
+  auto slowMask=std::make_shared<EiemControlRenderRules::Dissolve>(*masked);
+  slowMask->texture="assets/slow-dissolve.png";
+  Test::done=0;
+  change(true,{slowMask});
+  Require(!rendererVisibility.at(renderer)&&M::DissolveVisibility(renderer)==false,
+          "incoming part appeared unmasked while waiting");
+  change(false,{slowMask});
+  Require(!rendererVisibility.at(renderer)&&!M::DissolveVisibility(renderer),
+          "reversing a pending transition did not preserve the original hidden state");
+  change(true,{slowMask});M::DissolveFrame(.251);
+  Require(rendererVisibility.at(renderer)&&!M::DissolveVisibility(renderer)&&keywords.at(dissolveCopy).empty(),
+          "slow mask did not release the switch at the wait limit");
+  Test::done=1;M::DissolveFrame(0);
+  Require(rendererVisibility.at(renderer)&&keywords.at(dissolveCopy).empty(),
+          "late completion replayed a switch that already took effect");
+  ++RuntimeControls::revision;M::DissolveFrame(0);--RuntimeControls::revision;
+  // A failed native mask must neither occupy a warm cache slot nor prevent
+  // a different mask from completing during the same Unity frame.
+  const auto savedGetMask=FullResourceReload::api.get;
+  const auto disposedBefore=Test::disposeCalls;
+  Require(M::RequestDissolveTexture("assets/a-failed-mask.png"),"failed mask fixture did not submit");
+  Require(M::RequestDissolveTexture("assets/z-next-mask.png"),"second mask fixture did not submit");
+  FullResourceReload::api.get=(void*)1033;
+  failMaskReads=1;
+  M::DissolveFrame(0);
+  FullResourceReload::api.get=savedGetMask;
+  Require(!M::dissolveTextures.count("assets/a-failed-mask.png")&&Test::disposeCalls==disposedBefore+1&&
+          M::dissolveTextures.at("assets/z-next-mask.png").lease.source.Get()==Test::resourceSource,
+          "failed mask retained its native lease or stalled another mask");
+  ++RuntimeControls::revision;M::DissolveFrame(0);--RuntimeControls::revision;
+  Require(M::dissolveTextures.empty()&&Test::disposeCalls==disposedBefore+2,"retired masks were not disposed exactly once");
+  Test::done=priorDone;
+  FullResourceReload::enabled=priorLoader;
+  M::dissolveTextureType={};
+ RuntimeShapes::api.transform=oldTransform;RuntimeShapes::api.localToWorld=oldLocalToWorld;
+ change(false,{firstProfile});M::SetMaterial(renderer,skillMaterial);
+ Require(!rendererVisibility.at(renderer)&&!M::DissolveVisibility(renderer)&&assignedMaterials.at(renderer)==skillMaterial,
+         "native material swap kept a hidden authored part visible or overwrote the skill material");
+ M::SetMaterial(renderer,dissolveCopy);change(true,{firstProfile});M::DissolveFrame(.25);
+ change(false,{firstProfile});
+ auto& renderBinding=RuntimeShapes::bound.at(renderer);renderBinding.nativeEnabled=false;RuntimeShapes::WriteVisibility(renderer,renderBinding);M::DissolveFrame(0);
+ Require(!M::DissolveVisibility(renderer)&&!rendererVisibility.at(renderer),"native disable did not cancel dissolve");
+ renderBinding.nativeEnabled=true;change(true,{firstProfile});M::DissolveFrame(.25);
+ change(false,{firstProfile});RuntimeControls::panel.modsHidden=true;M::DissolveFrame(0);
+ Require(!rendererVisibility.at(renderer)&&keywords.at(dissolveCopy).empty(),"F11 retained an active dissolve");
+ RuntimeControls::panel.modsHidden=false;change(true,{firstProfile});
+ ++RuntimeControls::revision;M::DissolveFrame(0);
+ Require(!M::DissolveVisibility(renderer)&&keywords.at(dissolveCopy).empty()&&rendererVisibility.at(renderer),"F10 retained an active dissolve");
+ --RuntimeControls::revision;
+ // A long session switches different retail model instances while their
+ // renderers are all still alive. A temporary material must not occupy a
+ // slot for the entire lifetime of its renderer.
+ auto savedClassGetter=il2cpp_object_get_class;
+ il2cpp_object_get_class=[](void* object)->void*{
+   const auto address=uintptr_t(object);
+   return address>=0x20000&&address<0x21000?Test::skinClass:Test::GetClass(object);
+ };
+ const auto savedRendererObject=RuntimeShapes::api.rendererGameObject;
+ const auto savedActiveHierarchy=RuntimeShapes::api.activeInHierarchy;
+ const auto savedForceOff=RuntimeShapes::api.forceRenderingOff;
+ RuntimeShapes::api.rendererGameObject=(void*)1030;
+ RuntimeShapes::api.activeInHierarchy=(void*)1031;
+ RuntimeShapes::api.forceRenderingOff=(void*)1032;
+ RuntimeControls::partTransitions[{a.id,bar.part}]={false,std::make_shared<const RuntimeControls::DissolveProfiles>(RuntimeControls::DissolveProfiles{firstProfile})};
+ for(unsigned i=0;i<129;++i){
+   auto partRenderer=(void*)(uintptr_t(0x20000)+i*16);
+   auto& part=RuntimeShapes::bound[partRenderer];
+   part.renderer=RuntimeShapes::Ref::Make(partRenderer,true);
+   part.mesh=RuntimeShapes::Ref::Make(Test::oldMesh,false);
+   part.authorVisible=false;
+   rendererVisibility[partRenderer]=true;
+   M::BeginDissolve(partRenderer,Test::oldMesh,bar,true,false);
+   Require(M::DissolveVisibility(partRenderer)==true,"old switches exhausted the slots for new renderers");
+   M::DissolveFrame(.5);
+   Require(!rendererVisibility.at(partRenderer)&&assignedMaterials.at(partRenderer)==Test::material,
+           "completed dissolve did not restore the native material and final visibility");
+ }
+ auto hiddenRenderer=(void*)0x20000;
+ const auto savedRendererVisible=RuntimeShapes::api.rendererVisible;
+ RuntimeShapes::api.rendererVisible=(void*)1034;
+ auto background=std::make_shared<RuntimeShapes::ModelVisibility>();
+ background->renderers.push_back(RuntimeShapes::Ref::Make(hiddenRenderer,true));
+ auto foreground=std::make_shared<RuntimeShapes::ModelVisibility>();
+ auto foregroundPart=(void*)0x20800;
+ auto visibleSibling=(void*)0x20810;
+ foreground->renderers.push_back(RuntimeShapes::Ref::Make(visibleSibling,true));
+ renderedObjects.insert(visibleSibling);
+ for(unsigned i=0;i<129;++i){
+   auto partRenderer=(void*)(uintptr_t(0x20000)+i*16);
+   auto& part=RuntimeShapes::bound.at(partRenderer);
+   part.modelVisibility=partRenderer==foregroundPart?foreground:background;
+   rendererVisibility[partRenderer]=true;
+   M::BeginDissolve(partRenderer,Test::oldMesh,bar,true,false);
+ }
+ Require(M::DissolveVisibility(foregroundPart)==true&&M::dissolving.size()==1,
+         "offscreen instances exhausted the shared shortcut budget before the visible model");
+ M::DissolveFrame(.5);
+ RuntimeControls::partTransitions.at({a.id,bar.part}).visible=true;
+ RuntimeShapes::bound.at(foregroundPart).authorVisible=true;
+ M::BeginDissolve(foregroundPart,Test::oldMesh,bar,false,true);
+ Require(M::DissolveVisibility(foregroundPart)==true,
+         "an author-hidden part could not dissolve in on a rendered model");
+ M::DissolveFrame(.5);
+ RuntimeShapes::api.rendererVisible=savedRendererVisible;
+ renderedObjects.clear();
+ RuntimeControls::partTransitions.at({a.id,bar.part}).visible=true;
+ RuntimeShapes::bound.at(hiddenRenderer).authorVisible=true;
+ inactiveDissolveObjects.insert(hiddenRenderer);
+ M::BeginDissolve(hiddenRenderer,Test::oldMesh,bar,false,true);
+ Require(!M::DissolveVisibility(hiddenRenderer),"an inactive model reserved a dissolve slot");
+ inactiveDissolveObjects.clear();
+ forcedOffDissolveRenderers.insert(hiddenRenderer);
+ M::BeginDissolve(hiddenRenderer,Test::oldMesh,bar,false,true);
+ Require(!M::DissolveVisibility(hiddenRenderer),"a native force-off renderer reserved a dissolve slot");
+ forcedOffDissolveRenderers.clear();
+ M::BeginDissolve(hiddenRenderer,Test::oldMesh,bar,false,true);
+ Require(M::DissolveVisibility(hiddenRenderer)==true,"the reactivated model could not dissolve");
+ M::SetMaterial(hiddenRenderer,skillMaterial);
+ Require(!M::bound.count(hiddenRenderer)&&assignedMaterials.at(hiddenRenderer)==skillMaterial,
+         "a native material swap kept a temporary dissolve binding");
+ for(unsigned i=0;i<129;++i){
+   auto partRenderer=(void*)(uintptr_t(0x20000)+i*16);
+   Require(!M::bound.count(partRenderer),"completed dissolves kept temporary materials on living renderers");
+   RuntimeShapes::bound.erase(partRenderer);
+ }
+ il2cpp_object_get_class=savedClassGetter;
+ RuntimeShapes::api.rendererGameObject=savedRendererObject;
+ RuntimeShapes::api.activeInHierarchy=savedActiveHierarchy;
+ RuntimeShapes::api.forceRenderingOff=savedForceOff;
+ RuntimeControls::partTransitions.clear();
+ FullResourceReload::api.shader=oldShader;RuntimeShapes::api.name=oldName;
+ std::cout<<"PASS dissolve: shader compatibility, cold and warm masks, directional sweep and reversal, animation restoration, native material changes, F10 and F11\n";
  RuntimeControls::animations[a.id].output["$a"]=.25;RuntimeControls::Changed(a.id);M::Frame();
  auto pooledMaterial=assignedMaterials.at(Test::newRenderer);
  Require(materialClones.count(pooledMaterial),"pool fixture did not install a private material");

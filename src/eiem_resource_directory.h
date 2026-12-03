@@ -317,6 +317,7 @@ inline std::vector<Section> ParseIni(const Bytes& bytes) {
   std::string line;
   std::vector<Section> out;
   std::set<std::string> seen;
+  std::string continuation;
   size_t number = 0;
   while (std::getline(input, line)) {
     ++number;
@@ -324,22 +325,34 @@ inline std::vector<Section> ParseIni(const Bytes& bytes) {
     if(!line.empty()&&line.front()=='['&&line.back()==']'){}
     else if(!out.empty())out.back().source+=raw+"\n";
     if(!(line.size()>1&&line.front()=='['&&line.back()==']')&&
-       !out.empty()&&Begins(out.back().id,"Action")&&out.back().values.count("code")&&
-       !raw.empty()&&(raw[0]==' '||raw[0]=='\t')){out.back().values["code"]+=line+"\n";continue;}
+       !out.empty()&&!raw.empty()&&(raw[0]==' '||raw[0]=='\t')){
+      auto& section=out.back();
+      if(Begins(section.id,"Action")&&section.values.count("code")){
+        section.values["code"]+=line+"\n";continue;
+      }
+      if(Begins(section.id,"Rule")&&!continuation.empty()){
+        if(!line.empty()&&line.front()!=';'&&line.front()!='#')
+          section.values.at(continuation)+="\n"+line;
+        continue;
+      }
+    }
     if (line.empty() || line[0] == ';' || line[0] == '#') continue;
     if (line[0] == '[' && line.back() == ']') {
       auto id = line.substr(1, line.size() - 2);
       Require(Identifier(id) && seen.insert(id).second,
               "invalid/duplicate section at line " + std::to_string(number));
       out.push_back({id, {},number,raw+"\n"});
+      continuation.clear();
       continue;
     }
     auto equals = line.find('=');
     Require(!out.empty() && equals != line.npos,
             "expected key=value at line " + std::to_string(number));
     auto key = Trim(line.substr(0, equals)), value = Trim(line.substr(equals + 1));
-    Require(!key.empty() && (!value.empty()||(Begins(out.back().id,"Action")&&key=="code")) && out.back().values.emplace(key, value).second,
+    const bool ruleContinuation=Begins(out.back().id,"Rule")&&(key=="when"||key=="do"||key=="match");
+    Require(!key.empty() && (!value.empty()||ruleContinuation||(Begins(out.back().id,"Action")&&key=="code")) && out.back().values.emplace(key, value).second,
             "empty/duplicate setting at line " + std::to_string(number));
+    continuation=ruleContinuation?key:std::string{};
   }
   return out;
 }
@@ -447,6 +460,7 @@ struct Package {
   std::map<std::string,EffectAttachment> effects;
   bool keySwitchEnabled=true;
   EiemCustomGui::Declaration customGui;
+  bool functional=false;
   std::shared_ptr<const EiemControlProgram::Program> program;
   std::string loadError;
   // Compiler-only ownership metadata, reconstructed from the original authors
