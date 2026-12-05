@@ -108,7 +108,7 @@ mod_texture_max_size=0
 
 版本号为“上游版本.N”，N 是本仓库在上游之上的非合并提交数，写在 `eff.dll` 版本资源的第四段（如 `2.0.21.10`）。与上游的差别：
 
-- **外置安装**：`eff.dll` 读写的设置、日志、缓存和 Mod 都相对它自身所在的目录，即 `eff.ini`、`eff_ui.ini`、`eff_appearance.ini`、`eff_log.txt`、`.eff-cache/` 和 `Mods/`。QAQ-Revival 管理器把 EFF 装在自己的 `data\EFF` 下，由 `EFFLoader.exe` 在游戏启动后载入，不需要把文件放进游戏目录；上文的 `plugin/eff.ini`、`plugin/mods/` 在这种安装下对应 `data\EFF\eff.ini`、`data\EFF\Mods\`。
+- **外置安装**：`eff.dll` 读写的设置、日志、缓存和 Mod 都相对它自身所在的目录，即 `eff.ini`、`eff_ui.ini`、`eff_appearance.ini`、`eff_log.txt`、`.eff-cache/` 和 `Mods/`。QAQ-Revival 管理器把 EFF 装在自己的 `data\EFF` 下，由 `EFFLoader.exe` 在游戏启动后载入，不需要把文件放进游戏目录；上文的 `plugin/eff.ini`、`plugin/mods/` 在这种安装下对应 `data\EFF\eff.ini`、`data\EFF\Mods\`。没有其他加载器启动游戏时，`EFFLoader.exe --launch <Games.exe>` 以官方启动器的 `Games.exe` 为父进程启动游戏（官方启动器版要求如此，做法同 XXMI Launcher），再载入 EFF。
 - **按需加载**（社区修复中上游尚未采用的部分，原作者 BakaMai）：
   - 文件名与 Mesh 同名的独立 `.asset` 目标按路径命中后直接视为已定位，不再触发逐包查找。
   - 提交替换包前，以及回退到原始包加载前，先卸载 EFF 已载入的同名包，避免 `CAB-*` 重名被 Unity 拒绝。

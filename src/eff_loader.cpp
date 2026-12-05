@@ -10,6 +10,7 @@
 #include <cwctype>
 #include <stdexcept>
 #include <cstdint>
+#include <vector>
 
 namespace fs = std::filesystem;
 struct Handle {
@@ -74,12 +75,62 @@ DWORD Inject(HANDLE process, DWORD pid, const fs::path& dll) {
   }
   return ERROR_DLL_INIT_FAILED;
 }
+// The GRYPHLINK build of Endfield refuses to start ("open the game through the official launcher")
+// unless its parent process is the launcher's Games.exe. Like the XXMI Launcher, Games.exe is started
+// suspended and hidden and the game is created with it as parent; it is terminated once the game runs.
+struct LaunchParent {
+  PROCESS_INFORMATION info{};
+  ~LaunchParent() { Stop(); }
+  void Stop() {
+    if (!info.hProcess) return;
+    TerminateProcess(info.hProcess, 0);
+    CloseHandle(info.hThread); CloseHandle(info.hProcess); info = {};
+  }
+};
+void StopRunning(const fs::path& executable) {
+  Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+  PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
+  if (snapshot.value == INVALID_HANDLE_VALUE || !Process32FirstW(snapshot, &entry)) return;
+  do {
+    if (_wcsicmp(entry.szExeFile, executable.filename().c_str())) continue;
+    Handle process(OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID));
+    wchar_t image[32768]{}; DWORD size = 32768;
+    if (!process.value || !QueryFullProcessImageNameW(process, 0, image, &size) || Identity(image) != Identity(executable)) continue;
+    if (TerminateProcess(process, 0)) WaitForSingleObject(process, 5000);
+  } while (Process32NextW(snapshot, &entry));
+}
+DWORD StartGame(const fs::path& game, const fs::path& launcher, LaunchParent& parent) {
+  StopRunning(launcher);
+  STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+  std::wstring command = L"\"" + launcher.wstring() + L"\"";
+  if (!CreateProcessW(launcher.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                      nullptr, launcher.parent_path().c_str(), &startup, &parent.info)) return GetLastError();
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+  std::vector<unsigned char> storage(size);
+  auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) return GetLastError();
+  DWORD error = 0;
+  HANDLE owner = parent.info.hProcess;
+  if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &owner, sizeof(owner), nullptr, nullptr)) error = GetLastError();
+  PROCESS_INFORMATION started{};
+  if (!error) {
+    STARTUPINFOEXW extended{}; extended.StartupInfo.cb = sizeof(extended); extended.lpAttributeList = list;
+    std::wstring line = L"\"" + game.wstring() + L"\"";
+    if (!CreateProcessW(game.c_str(), line.data(), nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                        nullptr, game.parent_path().c_str(), &extended.StartupInfo, &started)) error = GetLastError();
+  }
+  DeleteProcThreadAttributeList(list);
+  if (!error) { CloseHandle(started.hThread); CloseHandle(started.hProcess); }
+  return error;
+}
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   int argc = 0; auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  fs::path game, dll; std::string request;
+  fs::path game, dll, launcher; std::string request;
   for (int i = 1; i + 1 < argc; i += 2) {
     if (std::wstring(argv[i]) == L"--game") game = argv[i + 1];
     else if (std::wstring(argv[i]) == L"--dll") dll = argv[i + 1];
+    else if (std::wstring(argv[i]) == L"--launch") launcher = argv[i + 1];
     else if (std::wstring(argv[i]) == L"--request") {
       std::wstring token = argv[i + 1];
       if (token.find_first_not_of(L"0123456789abcdef-") != std::wstring::npos) { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
@@ -88,10 +139,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     else { LocalFree(argv); return ERROR_INVALID_PARAMETER; }
   }
   LocalFree(argv);
-  if (request.empty() || request.size() > 64 || request.find_first_not_of("0123456789abcdef-") != std::string::npos || !game.is_absolute() || !dll.is_absolute()) return ERROR_INVALID_PARAMETER;
+  if (request.empty() || request.size() > 64 || request.find_first_not_of("0123456789abcdef-") != std::string::npos || !game.is_absolute() || !dll.is_absolute() || (!launcher.empty() && !launcher.is_absolute())) return ERROR_INVALID_PARAMETER;
   const auto root = dll.parent_path();
   try {
-    if (!fs::is_regular_file(game) || !fs::is_regular_file(dll)) return ERROR_FILE_NOT_FOUND;
+    if (!fs::is_regular_file(game) || !fs::is_regular_file(dll) || (!launcher.empty() && !fs::is_regular_file(launcher))) return ERROR_FILE_NOT_FOUND;
+    LaunchParent parent;
+    if (!launcher.empty()) {
+      if (const auto error = StartGame(game, launcher, parent)) { Status(root, request, "error", 0, error); return 1; }
+    }
     Status(root, request, "waiting");
     const auto start = GetTickCount64();
     while (GetTickCount64() - start < 180000) {
@@ -111,6 +166,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // XXMI may still be starting a suspended process whose system modules are not ready.
         if (error == ERROR_MOD_NOT_FOUND) continue;
         Status(root, request, error ? "error" : "loaded", entry.th32ProcessID, error);
+        // The game checks its parent while it starts; Games.exe is ended after that, as XXMI does.
+        if (!error && parent.info.hProcess) Sleep(15000);
         return error ? 1 : 0;
       } while (Process32NextW(snapshot, &entry));
       Sleep(100);
