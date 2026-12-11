@@ -2,7 +2,7 @@
 setlocal
 pushd "%~dp0"
 rem The installed DLL accepts Format 3 author directories only.
-rem Usage: build.bat [capture|load-perf|effects-debug|animation-probe|mod-animation-probe|game-animation-order|script-binding-probe|prefab-route-probe].
+rem Usage: build.bat [mesh-cloth-preview|mesh-cloth-runtime-probe|capture|load-perf|effects-debug|animation-probe|mod-animation-probe|game-animation-order|script-binding-probe|prefab-route-probe|mesh-cloth-draw-probe|shape-draw-probe].
 set "entry_folder=bin\resource-directory-entry-format3"
 set "entry_capture="
 set "entry_effects="
@@ -10,8 +10,8 @@ set "entry_option=%~1"
 rem A downstream build numbers itself with EFF_VERSION_REVISION, the fourth part of the DLL version.
 set "entry_rc="
 if defined EFF_VERSION_REVISION set "entry_rc=/dEIEM_VERSION_REVISION=%EFF_VERSION_REVISION%"
-if not "%entry_option%"=="" if /i not "%entry_option%"=="capture" if /i not "%entry_option%"=="load-perf" if /i not "%entry_option%"=="effects-debug" if /i not "%entry_option%"=="animation-probe" if /i not "%entry_option%"=="mod-animation-probe" if /i not "%entry_option%"=="game-animation-order" if /i not "%entry_option%"=="script-binding-probe" if /i not "%entry_option%"=="prefab-route-probe" (
- echo [ERROR] Expected capture, load-perf, effects-debug, animation-probe, mod-animation-probe, game-animation-order, script-binding-probe or prefab-route-probe.
+if not "%entry_option%"=="" if /i not "%entry_option%"=="mesh-cloth-preview" if /i not "%entry_option%"=="mesh-cloth-runtime-probe" if /i not "%entry_option%"=="capture" if /i not "%entry_option%"=="load-perf" if /i not "%entry_option%"=="effects-debug" if /i not "%entry_option%"=="animation-probe" if /i not "%entry_option%"=="mod-animation-probe" if /i not "%entry_option%"=="game-animation-order" if /i not "%entry_option%"=="script-binding-probe" if /i not "%entry_option%"=="prefab-route-probe" if /i not "%entry_option%"=="mesh-cloth-draw-probe" if /i not "%entry_option%"=="shape-draw-probe" (
+ echo [ERROR] Unsupported diagnostic build option. See usage at the top of build.bat.
  goto entry_failed
 )
 if /i "%entry_option%"=="capture" (
@@ -37,6 +37,18 @@ if /i "%entry_option%"=="capture" (
 ) else if /i "%entry_option%"=="prefab-route-probe" (
  set "entry_effects=/DEIEM_PREFAB_ROUTE_PROBE"
  set "entry_folder=%entry_folder%-prefab-route-probe"
+) else if /i "%entry_option%"=="mesh-cloth-preview" (
+ set "entry_effects=/DEIEM_EXPERIMENTAL_MESH_CLOTH"
+ set "entry_folder=%entry_folder%-mesh-cloth-preview"
+) else if /i "%entry_option%"=="mesh-cloth-runtime-probe" (
+ set "entry_effects=/DEIEM_EXPERIMENTAL_MESH_CLOTH /DEIEM_MESH_CLOTH_RUNTIME_PROBE"
+ set "entry_folder=%entry_folder%-mesh-cloth-runtime-probe"
+) else if /i "%entry_option%"=="mesh-cloth-draw-probe" (
+ set "entry_effects=/DEIEM_MESH_CLOTH_DRAW_PROBE"
+ set "entry_folder=%entry_folder%-mesh-cloth-draw-probe"
+) else if /i "%entry_option%"=="shape-draw-probe" (
+ set "entry_effects=/DEIEM_SHAPE_DRAW_PROBE"
+ set "entry_folder=%entry_folder%-shape-draw-probe"
 )
 where cl >nul 2>nul
 if errorlevel 1 (
@@ -57,7 +69,7 @@ call tools\build_imgui.cmd static
 if errorlevel 1 goto entry_failed
 rc /nologo %entry_rc% /fo "%entry_folder%\version.res" src\version.rc
 if errorlevel 1 goto entry_failed
-cl /nologo /utf-8 /O2 /Zi /MT /LD /EHsc /std:c++17 /bigobj /W4 ^
+cl /nologo /utf-8 /O2 /Oi /Gy /Gw /GL /Zi /MT /LD /EHsc /std:c++17 /bigobj /W4 ^
  /DEIEM_FORMAT3_RUNTIME=1 %entry_capture% %entry_effects% /DEIEM_STATIC_RUNTIME=1 /Ideps\minhook_lib\include ^
  /DEIEM_ANIMATION_ACL /I deps\acl\includes /I deps\rtm\includes ^
  /Fo"%entry_folder%\eff_resource_entry.obj" ^
@@ -65,7 +77,7 @@ cl /nologo /utf-8 /O2 /Zi /MT /LD /EHsc /std:c++17 /bigobj /W4 ^
  src\eiem_resource_entry.cpp "%entry_folder%\version.res" ^
  deps\minhook_lib\lib\libMinHook.x64.lib ^
  /Fe"%entry_folder%\eff.dll" ^
- /link /DLL /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO /NODEFAULTLIB:MSVCRT bcrypt.lib user32.lib ^
+ /link /DLL /DEBUG /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /NODEFAULTLIB:MSVCRT bcrypt.lib user32.lib ^
  /PDB:"%entry_folder%\eff.pdb"
 if errorlevel 1 goto entry_failed
 python tools\diagnostics\verify_demand_loading_probe.py "%entry_folder%\eff.dll" --format3-runtime

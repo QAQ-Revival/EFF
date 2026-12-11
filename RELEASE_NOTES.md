@@ -1,3 +1,25 @@
+# EFF v2.0.27
+
+- Adds INI script v3 (`script_version=3`) with native camera animation, standalone WASAPI/MediaFoundation audio playback (with per-group track controls and game BGM handoff), rig-profile adaptation, contact IK, and multi-actor stage playback supporting both `replace` and `free` modes, companion dancers on world and UI pages, and an interactive terrain-aware 3D stage gizmo.
+- Adds the global bone pose rule engine (`target=game.character.bone_pose`, `do=solve skirt_capsule`) for anti-clipping skirt root posing, and splits the sample functional rules into modular packages under `examples/EFF-Functions/` (`Character-Weather`, `MMD-Core`, `Outfit-Dissolve`, `Secondary-Physics`, `Skirt-Auxiliary`).
+- Reorganizes the Ins control panel by category with Chinese character name mapping, adjustable font scaling, improved layout bounds, and lower per-frame polling overhead across animation, physics, and loading hot paths.
+- Fixes native secondary physics participation during custom animations and restores directional shadow visibility for semi-transparent replacement materials in the open world.
+- Fixes missing 3D UI model particle effects (such as Rossi and Endmin UI effects) by preserving authored `m_RenderInUI=0` across shared world/NPC/UI effect generations instead of triggering 3D `CharUI` camera `HGUIParticleComponent` culling.
+- Fixes disappearing native eyes/face meshes when switching characters (such as Rossi and Si) in the Formation UI by scoping generation CAB isolation strictly to each consumer's matched carriers and pruning retired `generationNames` entries across `postmodel`/`uimodel` load and reclaim cycles.
+
+Download `EFF_v2.0.27_dll.zip` for Windows x64. Existing Format 3 Mods remain compatible; INI script v3 stage/camera/audio/global-bone-pose features require **EFF v2.0.27 or newer**.
+
+# EFF v2.0.26
+
+- Adds INI script v2 (`script_version=2`) and compact Format 3 assembly (`assembly_version=1`), including `[SourceSlots…]`, shared `lod.path`, material rules (`target=Material…` and `when=animation.sampled($channel)`), local `let` variables, `min`/`max`/`clamp`/`lerp`, expanded `event.source` filters, bone pose rules (`[Bone…]` and `do=track plane`), native facial expression rules (`target=game.character.face`, `target.face.<ctrl>`, `do=expression`), and shared animation timelines (`[Timeline…]`, including body + facial clip pairing). [INI script guide](https://github.com/ssice-a/EFF/blob/v2.0.26/docs/ini-script-language.md)
+- Adds per-bone layered playback for authored bone animations with last-started ownership and automatic fallback when a covering clip stops or ends, retaining playback order across F10.
+- Adds visual-only facial expression overrides for open-world characters, UI previews, and cutscenes/story actors (`mode=override|replace|additive`, `priority`, and `match=` character filtering), keeping native game facial logic and cutscene progression untouched without falling back to native cutscene facial poses.
+- Shares the native Renderer for mutually exclusive same-mesh outfit color/material switches, loading selected materials and textures on demand and supporting dual-draw dissolve transitions.
+- Falls back to the declared game texture when `mod_texture_max_size` cannot be met by an existing DDS mip level (`[MOD-DDS-SOURCE-FALLBACK]`), decouples external `.resS` pixel storage from mip-streaming residency, shares identical DDS Texture2D declarations within a Mod, and strengthens live-edit fingerprints and snapshot byte verification.
+- Keeps native bone-chain physics available while experimental per-vertex MeshCloth remains paused in production builds.
+
+**Mod authors** should update EFF Blender (v0.50.43), AnimeStudio (v1.9.10), EFF Mod Manager (v0.2.9), and the shared native tools. Blender exports now use `script_version=2` and `assembly_version=1`, which require **EFF v2.0.26 or newer**.
+
 # EFF v2.0.25
 
 - Adds INI script v1 with conditional actions and parameter-change events. One shortcut can switch a mesh or material, play an animation, or toggle a mounted effect. Blender's switch groups export to the same INI syntax. [INI script guide](https://github.com/ssice-a/EFF/blob/v2.0.25/docs/ini-script-language.md)
