@@ -480,7 +480,8 @@ void Prepare(bool toggle=false,bool readConfig=true) {
     Require(DemandLoadingProbe::InstalledGenerationFilesUnchanged(*candidate->generation),
       "Format 3 Mod files changed while F10 declarations were prepared");
     auto excluded=DemandLoadingProbe::FindGlobalShortcutConflicts(
-        *candidate->generation->packages,candidate->config,"DEMAND-F10-MOD-SKIP");
+        *candidate->generation->packages,candidate->config,"DEMAND-F10-MOD-SKIP",
+        candidate->generation->standalone.get());
     if(!excluded.empty()){
       candidate->generation=ExcludeMods(candidate->generation,excluded);
       Require(DemandLoadingProbe::InstalledGenerationFilesUnchanged(*candidate->generation),
@@ -993,7 +994,7 @@ void Commit(std::shared_ptr<Prepared> candidate) {
     }
   }
   auto graph=candidate->generation->packages;auto allGraph=controls.graph;
-  RuntimeCharacterSurface::RestoreAllOutputs();RuntimeControls::Swap(controls);RuntimeGameBones::OnControlsSwapped();RuntimeGlobalBonePoses::RestoreAll();
+  RuntimeCharacterSurface::RestoreAllOutputs();RuntimePointer::ClearForHide();RuntimeControls::Swap(controls);RuntimeGameBones::OnControlsSwapped();RuntimeGlobalBonePoses::RestoreAll();
   if(!changedDefaultPkgs.empty())try{RuntimeControls::Capture(changedDefaultPkgs);}catch(...){}
   std::atomic_store(&published,graph);std::atomic_store(&publishedAll,allGraph);settings.PublishPrepared(preparedSettings);
   RuntimeAttachments::CommitResourceGeneration(resources);
@@ -1020,6 +1021,7 @@ void Commit(std::shared_ptr<Prepared> candidate) {
     {std::lock_guard<std::mutex> lock(mutex);modsHidden=candidate->modsHidden;}
     RuntimeControls::panel.modsHidden=candidate->modsHidden;
     if(candidate->modsHidden){
+      RuntimePointer::Release();
       RuntimeCamera::YieldToGame();
       RuntimeAudio::YieldToGame();
       RuntimeStage::YieldToGame();

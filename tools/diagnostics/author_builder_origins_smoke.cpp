@@ -165,6 +165,26 @@ void PhysicsBuilderOrigins(){
           ref(colliderBone,"m_Father")==NativeReference{source.cab,expectedMount},
           "cloth exclusion changed the chain or its collider mount");
  }
+ {
+  auto ignoreDocs=documents;
+  const EiemPhysicsInput::Node ignNode{"spine/ignored_sub","spine",false,true,{0,0,-0.1},{1,1,1},{0,0,0,1}};
+  ignoreDocs.front().nodes.emplace(ignNode.path,ignNode);
+  ignoreDocs.front().groups.front().nodes.emplace_back(ignNode.path,uint8_t(2));
+  auto ignAssembled=EiemPhysicsInput::MemberBuilder(variant,source.cab,package,assets,ignoreDocs).Build();
+  auto ignResult=ParseSerialized(ignAssembled);
+  for(auto anchor:{11,21}){
+   auto component=RendererObjectId(source.cab,package,"physics-component",anchor,document.id+":group:ribbon-group");
+   const auto& type=ignResult.types.at(ignResult.objects.at(component).type);
+   auto value=ObjectValue(ignAssembled,ignResult,component);
+   const auto& data=Child(type,value,"serializeData");
+   const auto& ignored=ConstArray(type,Child(type,data,"ignoreFromRootBones")).children;
+   std::set<NativeReference> exclusions;
+   for(const auto& pointer:ignored)exclusions.insert(NullableReference(type,pointer,ignResult,source.cab));
+   const auto ignBone=RendererObjectId(source.cab,package,"physics-transform",anchor,document.id+":bone:spine/ignored_sub");
+   Require(exclusions.count(NativeReference{source.cab,ignBone})==1,
+           "authored IGNORE (role=2) node missing from ignoreFromRootBones");
+  }
+ }
  document.groups.front().nodes.emplace_back(mount.path,false);
  bool rejected=false;
  try{EiemPhysicsInput::MemberBuilder(variant,source.cab,package,assets,documents).Build();}
@@ -323,6 +343,57 @@ void RendererBoundsIntegration(){
               (part.sourceRenderer==13?rigRoot:0),
           "standalone Renderer retained a donor root or changed a null skinning root");
  }
+ // Bind a rotated, scaled spine on each actor, preserving the authored
+ // rest pose and the original two palette slots.
+ skeleton->mountBone="Spine";
+ for(int64_t id:{41,51}){
+  const auto& t=fixture.T(id);auto& tr=fixture.V(id);
+  SetVector(t,Child(t,tr,"m_LocalPosition"),{2,4,6});
+  SetVector(t,Child(t,tr,"m_LocalScale"),{2,3,-4});
+  SetFloat(t,Child(t,Child(t,tr,"m_LocalRotation"),"z"),1);
+  SetFloat(t,Child(t,Child(t,tr,"m_LocalRotation"),"w"),0);
+ }
+ auto mountedInput=fixture.BytesOf();
+ EiemPhysicsInput::MemberBuilder mountedBuilder(mountedInput,fixture.cab,package,assets,noPhysics);
+ mountedBuilder.SetSkeletonUses(uses);
+ auto mounted=mountedBuilder.Build();
+ auto mountedSlots=mountedBuilder.TakeAuthorBoneSlots();
+ auto mountedRoots=mountedBuilder.TakeAuthorRigRoots();
+ auto mountedLayout=ParseSerialized(mounted);
+ auto readMount=[&](int64_t id){
+  auto v=ObjectValue(mounted,mountedLayout,id);
+  const auto& t=mountedLayout.types.at(mountedLayout.objects.at(id).type);
+  auto p=ReadVector(t,Child(t,v,"m_LocalPosition")),s=ReadVector(t,Child(t,v,"m_LocalScale"));
+  auto z=FloatValue(t,Child(t,Child(t,v,"m_LocalRotation"),"z"));
+  return std::make_tuple(NullableReference(t,Child(t,v,"m_Father"),mountedLayout,fixture.cab).second,p,s,z);
+ };
+ for(int64_t id:{13,23}){
+  const auto& palette=mountedSlots.at({id,"Q"});
+  const auto rootId=mountedRoots.at({id,"Q"});
+  auto [scaleId,offset,unit,rotationZ]=readMount(rootId);
+  auto [spineId,zero,invScale,z]=readMount(scaleId);
+  Require(spineId==(id==13?41:51)&&rootId==palette.at(0)&&
+          std::get<0>(readMount(std::get<0>(readMount(palette.at(1)))))==rootId,
+          "mounted rig left its own spine or changed the animation hierarchy");
+  Require(offset==Vector3{2,4,-6}&&rotationZ==-1&&invScale[0]==.5&&
+          std::abs(invScale[1]-1./3)<1e-6&&invScale[2]==-.25,
+          "mounted rig did not compensate parent bind transform");
+ }
+ Require(mountedSlots.at({13,"Q"})==mountedSlots.at({13,"SiblingPart"})&&
+         mountedRoots.at({13,"Q"})!=mountedRoots.at({23,"Q"}),"mounted rig ownership differs");
+ RendererMemberBuilder mountedRenderers(mounted,fixture.cab,package,assets,parts);
+ mountedRenderers.SetBoundsCache(cache);
+ mountedRenderers.SetAuthorBoneSlots(mountedSlots);
+ mountedRenderers.SetAuthorRigRoots(mountedRoots);
+ Require(mountedRenderers.Build().parts.size()==2,"mounted renderers did not assemble");
+ skeleton->mountBone="Missing";
+ bool rejectedMount=false;
+ try{
+  EiemPhysicsInput::MemberBuilder invalid(mountedInput,fixture.cab,package,assets,noPhysics);
+  invalid.SetSkeletonUses(uses);invalid.Build();
+ }catch(const std::runtime_error& e){rejectedMount=std::string(e.what()).find("mount_bone")!=std::string::npos;}
+ Require(rejectedMount,"missing native mount silently fell back to actor root");
+ std::cout<<"PASS mount_bone: isolated actors, bind compensation, animation paths and missing target\n";
  std::cout<<"PASS independent Skeleton with a sibling native root: mount and palette stay on the matched actor\n";
 }
 } // namespace

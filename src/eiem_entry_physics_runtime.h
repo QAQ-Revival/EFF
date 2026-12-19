@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <cstdint>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,19 +21,16 @@ struct StageWeightLock {
   RuntimeShapes::Ref weakObject;
   float lastGameWeight = 1.f;
   float targetBlend = 1.f;
+  float targetSim = 1.f;
   bool hasGameWeight = false;
-};
-
-struct AuthoredZeroState {
-  RuntimeShapes::Ref weakObject;
-  float savedWeight = 1.f;
+  bool lastFromAnimator = false;
 };
 
 std::unordered_map<void*, Component> components;
 std::unordered_map<void*, StageWeightLock> stageLocks;
-std::unordered_map<void*, AuthoredZeroState> authoredZeroed;
-std::unordered_set<void*> registeredAuthored;
-std::unordered_set<void*> registeredGlobalCloth;
+std::unordered_map<void*, RuntimeShapes::Ref> registeredAuthored;
+// Keep newly built teams muted until ownership is confirmed.
+std::unordered_map<void*, float> registeredGlobalCloth;
 struct AuthoredPtrBloom {
   static constexpr size_t kWords = 64;
   std::array<std::atomic<uint64_t>, kWords> bits{};
@@ -55,7 +54,6 @@ struct AuthoredPtrBloom {
   }
 } registeredAuthoredBloom;
 std::atomic<bool> hasStageLocks{false};
-std::atomic<bool> hasAuthoredZeroed{false};
 std::atomic<bool> hasModPhysicsGroups{false};
 std::atomic<bool> hasRegisteredAuthored{false};
 std::atomic<bool> hasRegisteredGlobalCloth{false};
@@ -63,6 +61,8 @@ std::mutex componentsMutex;
 std::atomic<bool> classificationGapReported{false};
 constexpr size_t MaximumTrackedComponents = 4096;
 void* getName = nullptr;
+void* dataGetter = nullptr;
+void* dataSimField = nullptr;
 void* simField = nullptr;
 void* shadowSimField = nullptr;
 void* blendField = nullptr;
@@ -87,36 +87,38 @@ void PruneExpiredLocked() {
     if (!it->second.weakObject.Get()) it = stageLocks.erase(it);
     else ++it;
   }
-  hasStageLocks.store(!stageLocks.empty(), std::memory_order_release);
-  for (auto it = authoredZeroed.begin(); it != authoredZeroed.end();) {
-    if (!it->second.weakObject.Get()) it = authoredZeroed.erase(it);
+  for (auto it = registeredAuthored.begin(); it != registeredAuthored.end();) {
+    if (!it->second.Get()) it = registeredAuthored.erase(it);
     else ++it;
   }
-  hasAuthoredZeroed.store(!authoredZeroed.empty(), std::memory_order_release);
+  hasStageLocks.store(!stageLocks.empty(), std::memory_order_release);
+  hasRegisteredAuthored.store(!registeredAuthored.empty(), std::memory_order_release);
 }
 
 void PruneExpired() noexcept {
   if (!enabled.load(std::memory_order_acquire)) return;
   try {
     std::lock_guard<std::mutex> lock(componentsMutex);
-    if (components.empty() && stageLocks.empty() && authoredZeroed.empty()) return;
+    if (components.empty() && stageLocks.empty() && registeredAuthored.empty()) return;
     PruneExpiredLocked();
   } catch (...) {}
 }
 
-void LockStageWeight(void* component, float currentWeight, float targetBlend = 1.f) noexcept {
+void LockStageWeight(void* component, float currentWeight, float targetBlend = 1.f, float targetSim = 1.f) noexcept {
   if (!component || !enabled.load(std::memory_order_acquire)) return;
-  const float safeBlend = std::isfinite(targetBlend) ? std::clamp(targetBlend, 0.05f, 1.f) : 1.f;
+  const float safeBlend = std::isfinite(targetBlend) ? std::clamp(targetBlend, 0.f, 1.f) : 1.f;
+  const float safeSim = std::isfinite(targetSim) ? std::clamp(targetSim, 0.f, 1.f) : 1.f;
   try {
     std::lock_guard<std::mutex> lock(componentsMutex);
     auto found = stageLocks.find(component);
     if (found != stageLocks.end() && found->second.weakObject.Get() == component) {
       found->second.targetBlend = safeBlend;
+      found->second.targetSim = safeSim;
       return;
     }
     if (stageLocks.size() >= MaximumTrackedComponents) return;
     stageLocks.insert_or_assign(
-        component, StageWeightLock{RuntimeShapes::Ref::Make(component, true), currentWeight, safeBlend, false});
+        component, StageWeightLock{RuntimeShapes::Ref::Make(component, true), currentWeight, safeBlend, safeSim, false});
     hasStageLocks.store(true, std::memory_order_release);
   } catch (...) {}
 }
@@ -154,6 +156,7 @@ bool InterceptStageWeight(void* self, float value) noexcept {
   if (std::isfinite(value)) {
     found->second.lastGameWeight = value;
     found->second.hasGameWeight = true;
+    found->second.lastFromAnimator = false;
   }
   return true;
 }
@@ -202,23 +205,36 @@ void SetHasModPhysicsGroups(bool value) noexcept {
 void RegisterAuthoredComponent(void* component) noexcept {
   if (!component) return;
   registeredAuthoredBloom.Add(component);
-  {
-    std::lock_guard<std::mutex> lock(componentsMutex);
-    registeredAuthored.insert(component);
-  }
-  hasRegisteredAuthored.store(true, std::memory_order_release);
+  try {
+    float initialWeight = 1.f;
+    if (dataGetter && dataSimField && il2cpp_field_get_value) {
+      try {
+        void* sdata = RuntimeShapes::Call(dataGetter, component);
+        if (sdata) {
+          float serCur = 1.f;
+          il2cpp_field_get_value(sdata, dataSimField, &serCur);
+          if (std::isfinite(serCur) && serCur >= 0.f) initialWeight = serCur;
+        }
+      } catch (...) {}
+    }
+    auto weak = RuntimeShapes::Ref::Make(component, true);
+    {
+      std::lock_guard<std::mutex> lock(componentsMutex);
+      registeredAuthored.insert_or_assign(component, weak);
+      if (components.size() < MaximumTrackedComponents)
+        components.insert_or_assign(component, Component{std::move(weak), true, initialWeight});
+    }
+    hasRegisteredAuthored.store(true, std::memory_order_release);
+  } catch (...) {}
 }
 
 void UnregisterAuthoredComponent(void* component) noexcept {
   if (!component) return;
-  if (!hasRegisteredAuthored.load(std::memory_order_acquire) &&
-      !hasAuthoredZeroed.load(std::memory_order_acquire)) return;
+  if (!hasRegisteredAuthored.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(componentsMutex);
   registeredAuthored.erase(component);
   if (registeredAuthored.empty())
     hasRegisteredAuthored.store(false, std::memory_order_release);
-  if (authoredZeroed.erase(component))
-    hasAuthoredZeroed.store(!authoredZeroed.empty(), std::memory_order_release);
 }
 
 void RegisterGlobalClothComponent(void* component) noexcept {
@@ -226,7 +242,7 @@ void RegisterGlobalClothComponent(void* component) noexcept {
   registeredAuthoredBloom.Add(component);
   {
     std::lock_guard<std::mutex> lock(componentsMutex);
-    registeredGlobalCloth.insert(component);
+    registeredGlobalCloth[component] = 0.f;
   }
   hasRegisteredGlobalCloth.store(true, std::memory_order_release);
 }
@@ -240,21 +256,36 @@ void UnregisterGlobalClothComponent(void* component) noexcept {
     hasRegisteredGlobalCloth.store(false, std::memory_order_release);
 }
 
-bool IsRegisteredGlobalCloth(void* self) noexcept {
+void SetGlobalClothBlend(void* component, float blend) noexcept {
+  std::lock_guard<std::mutex> lock(componentsMutex);
+  auto it = registeredGlobalCloth.find(component);
+  if (it != registeredGlobalCloth.end()) it->second = blend;
+}
+
+bool IsRegisteredGlobalCloth(void* self, float* blend = nullptr) noexcept {
   if (!self || !hasRegisteredGlobalCloth.load(std::memory_order_acquire)) return false;
   if (!registeredAuthoredBloom.MayContain(self)) return false;
   std::lock_guard<std::mutex> lock(componentsMutex);
-  return registeredGlobalCloth.count(self) != 0;
+  auto it = registeredGlobalCloth.find(self);
+  if (it == registeredGlobalCloth.end()) return false;
+  if (blend) *blend = it->second;
+  return true;
 }
 
-bool IsAuthoredGroup(void* self) noexcept {
+bool IsAuthoredGroup(void* self, float incomingValue = std::numeric_limits<float>::quiet_NaN()) noexcept {
   if (!self || !enabled.load(std::memory_order_acquire)) return false;
+  if (IsRegisteredGlobalCloth(self)) return false;
   const bool regActive = hasRegisteredAuthored.load(std::memory_order_acquire);
   const bool modPhys = hasModPhysicsGroups.load(std::memory_order_acquire);
   if (!regActive && !modPhys) return false;
   if (regActive && registeredAuthoredBloom.MayContain(self)) {
     std::lock_guard<std::mutex> lock(componentsMutex);
-    if (registeredAuthored.count(self)) return true;
+    auto it = registeredAuthored.find(self);
+    if (it != registeredAuthored.end()) {
+      if (it->second.Get() == self) return true;
+      registeredAuthored.erase(it);
+      if (registeredAuthored.empty()) hasRegisteredAuthored.store(false, std::memory_order_release);
+    }
   }
   if (!modPhys) return false;
 
@@ -269,12 +300,27 @@ bool IsAuthoredGroup(void* self) noexcept {
     }
 
     const auto name = String(RuntimeShapes::Call(getName, self));
-    const bool authored = EiemPhysicsComponentIdentity::IsGeneratedName(name);
+    const bool authored = EiemPhysicsComponentIdentity::IsGeneratedName(name) &&
+                          name.rfind("__EFF_GlobalCloth_", 0) != 0;
     float initialWeight = 1.f;
-    if (authored && simField && il2cpp_field_get_value) {
+    bool gotSerialized = false;
+    if (authored && dataGetter && dataSimField && il2cpp_field_get_value) {
+      try {
+        void* sdata = RuntimeShapes::Call(dataGetter, self);
+        if (sdata) {
+          float serCur = 1.f;
+          il2cpp_field_get_value(sdata, dataSimField, &serCur);
+          if (std::isfinite(serCur) && serCur >= 0.f) {
+            initialWeight = serCur;
+            gotSerialized = true;
+          }
+        }
+      } catch (...) {}
+    }
+    if (authored && !gotSerialized && simField && il2cpp_field_get_value) {
       float cur = 1.f;
       il2cpp_field_get_value(self, simField, &cur);
-      if (std::isfinite(cur) && cur > 0.05f) initialWeight = cur;
+      if (std::isfinite(cur) && cur > 0.f) initialWeight = cur;
     }
     {
       std::lock_guard<std::mutex> lock(componentsMutex);
@@ -285,8 +331,14 @@ bool IsAuthoredGroup(void* self) noexcept {
       if (components.size() >= MaximumTrackedComponents) return authored;
       components.insert_or_assign(self, Component{RuntimeShapes::Ref::Make(self, true), authored, initialWeight});
     }
-    if (authored)
-      Log("[PHYSICS-RUNTIME-POLICY] component=%s gameSetter=resetPassThrough authoredValue=serialized", name.c_str());
+    if (authored) {
+      if (std::isfinite(incomingValue))
+        Log("[PHYSICS-RUNTIME-POLICY] component=%s gameSetter=skipped authoredValue=serialized incoming=%.3f serialized=%.3f",
+            name.c_str(), incomingValue, initialWeight);
+      else
+        Log("[PHYSICS-RUNTIME-POLICY] component=%s gameSetter=skipped authoredValue=serialized serialized=%.3f",
+            name.c_str(), initialWeight);
+    }
     return authored;
   } catch (const std::exception& error) {
     if (!classificationGapReported.exchange(true, std::memory_order_relaxed))
@@ -295,103 +347,48 @@ bool IsAuthoredGroup(void* self) noexcept {
   }
 }
 
-// Allow the game's low/zero weight resets (<= 0.05) to pass through on authored
-// and global cloth components so Endfield's ApplyWeightDrivenSimulationPosePolicy
-// (Flag_Reset) cleanly freezes/resets cloth across skills, teleports, and cutscenes,
-// then restore the component's serialized authored weight when the game resumes it.
-void HandleAuthoredWeight(void* self, float value, void* methodInfo, WeightSetter original) {
-  if (!original || !std::isfinite(value)) return;
-  constexpr float kResetThreshold = 0.05f;
-  if (value <= kResetThreshold) {
-    bool alreadyZeroed = false;
-    {
-      std::lock_guard<std::mutex> lock(componentsMutex);
-      auto found = authoredZeroed.find(self);
-      if (found != authoredZeroed.end()) {
-        if (found->second.weakObject.Get() == self) alreadyZeroed = true;
-        else authoredZeroed.erase(found);
-      }
-    }
-    if (!alreadyZeroed) {
-      float saved = 1.f;
-      if (simField && il2cpp_field_get_value) {
-        float cur = 1.f;
-        il2cpp_field_get_value(self, simField, &cur);
-        if (std::isfinite(cur) && cur > kResetThreshold) saved = cur;
-      }
-      try {
-        std::lock_guard<std::mutex> lock(componentsMutex);
-        if (authoredZeroed.size() < MaximumTrackedComponents) {
-          authoredZeroed.insert_or_assign(
-              self, AuthoredZeroState{RuntimeShapes::Ref::Make(self, true), saved});
-          hasAuthoredZeroed.store(true, std::memory_order_release);
-        }
-      } catch (...) {}
-    }
-    original(self, value, methodInfo);
-    return;
-  }
-  if (hasAuthoredZeroed.load(std::memory_order_acquire)) {
-    std::optional<float> restoreWeight;
-    {
-      std::lock_guard<std::mutex> lock(componentsMutex);
-      auto found = authoredZeroed.find(self);
-      if (found != authoredZeroed.end()) {
-        if (found->second.weakObject.Get() == self) restoreWeight = found->second.savedWeight;
-        authoredZeroed.erase(found);
-        hasAuthoredZeroed.store(!authoredZeroed.empty(), std::memory_order_release);
-      }
-    }
-    if (restoreWeight) {
-      // Dirty _clothSimulateWeightProperty before restoring so BeyondBoneCloth never
-      // early-returns on a stale shadow cache after skill/ult weight zeroing.
-      if (shadowSimField && il2cpp_field_set_value) {
-        float dirty = -1.f;
-        il2cpp_field_set_value(self, shadowSimField, &dirty);
-      }
-      original(self, *restoreWeight, methodInfo);
+float AuthoredSerializedWeight(void* self) noexcept {
+  if (!self) return 1.f;
+  {
+    std::lock_guard<std::mutex> lock(componentsMutex);
+    auto found = components.find(self);
+    if (found != components.end() && found->second.weakObject.Get() == self &&
+        std::isfinite(found->second.serializedWeight) && found->second.serializedWeight >= 0.f) {
+      return found->second.serializedWeight;
     }
   }
+  if (dataGetter && dataSimField && il2cpp_field_get_value) {
+    try {
+      void* sdata = RuntimeShapes::Call(dataGetter, self);
+      if (sdata) {
+        float serCur = 1.f;
+        il2cpp_field_get_value(sdata, dataSimField, &serCur);
+        if (std::isfinite(serCur) && serCur >= 0.f) return serCur;
+      }
+    } catch (...) {}
+  }
+  return 1.f;
 }
 
+// Endfield drives SetClothSimulateWeight* from animation curves (UIModels
+// CharUIModelMono, World CharacterAnimationBlackboard, EnemyAnimationBlackboard,
+// HorseAnimDriverAction, IFix.UpdateDynamicBone), using -1 (-> Clamp01 = 0) or
+// 0.01 to yield vanilla cloth to hand-keyed vanilla animations. EFF-authored
+// BeyondBoneCloth (__EFF_*) and GlobalCloth have no hand-keyed vanilla curves
+// and handle teleports natively via inertiaConstraint.teleportMode=Reset;
+// ignore game curve-driven weight sweeps while leaving vanilla cloth untouched.
 void SetWeight(void* self, float value, void* methodInfo) {
   if (InterceptStageWeight(self, value)) return;
-  // GlobalCloth (e.g. secondary/breast physics) manages its own blend weight and uses
-  // native teleport reset; ignore game skill/ult zero-weight sweeps for capes/skirts.
   if (IsRegisteredGlobalCloth(self)) return;
-  if (!IsAuthoredGroup(self)) {
-    if (originalSetWeight) originalSetWeight(self, value, methodInfo);
-    return;
-  }
-  HandleAuthoredWeight(self, value, methodInfo, originalSetWeight);
+  if (IsAuthoredGroup(self, value)) return;
+  if (originalSetWeight) originalSetWeight(self, value, methodInfo);
 }
 
 void SetWeightIgnorePlaying(void* self, float value, void* methodInfo) {
   if (InterceptStageWeight(self, value)) return;
   if (IsRegisteredGlobalCloth(self)) return;
-  if (!IsAuthoredGroup(self)) {
-    if (originalSetWeightIgnorePlaying) originalSetWeightIgnorePlaying(self, value, methodInfo);
-    return;
-  }
-  HandleAuthoredWeight(self, value, methodInfo, originalSetWeightIgnorePlaying);
-}
-
-bool IsAuthoredZeroed(void* self) noexcept {
-  if (!self || !hasAuthoredZeroed.load(std::memory_order_acquire)) return false;
-  std::lock_guard<std::mutex> lock(componentsMutex);
-  auto found = authoredZeroed.find(self);
-  return found != authoredZeroed.end() && found->second.weakObject.Get() == self;
-}
-
-float AuthoredSerializedWeight(void* self) noexcept {
-  if (!self) return 1.f;
-  std::lock_guard<std::mutex> lock(componentsMutex);
-  auto found = components.find(self);
-  if (found != components.end() && found->second.weakObject.Get() == self &&
-      std::isfinite(found->second.serializedWeight) && found->second.serializedWeight > 0.05f) {
-    return found->second.serializedWeight;
-  }
-  return 1.f;
+  if (IsAuthoredGroup(self, value)) return;
+  if (originalSetWeightIgnorePlaying) originalSetWeightIgnorePlaying(self, value, methodInfo);
 }
 
 // Unity's Animator writes BeyondBoneCloth.*Property fields directly in C++ and invokes
@@ -405,6 +402,7 @@ void OnDidApplyAnimationPropertiesHook(void* self, void* methodInfo) {
   if (!inInternalApply && self) {
     bool locked = false;
     float targetBlend = 1.f;
+    float targetSim = 1.f;
     if (hasStageLocks.load(std::memory_order_acquire)) {
       std::lock_guard<std::mutex> lock(componentsMutex);
       auto found = stageLocks.find(self);
@@ -415,10 +413,15 @@ void OnDidApplyAnimationPropertiesHook(void* self, void* methodInfo) {
         } else {
           locked = true;
           targetBlend = found->second.targetBlend;
+          targetSim = found->second.targetSim;
           if (simField && il2cpp_field_get_value) {
             float animSim = 1.f;
             il2cpp_field_get_value(self, simField, &animSim);
-            if (std::isfinite(animSim) && animSim < 0.999f) {
+            // A full value on its own may be our pin. Only accept it as a
+            // recovery after an Animator sample, never over an explicit
+            // setter reset. Internal commits bypass this hook.
+            if (std::isfinite(animSim) && (animSim < 0.999f || found->second.lastFromAnimator)) {
+              found->second.lastFromAnimator = true;
               found->second.lastGameWeight = animSim;
               found->second.hasGameWeight = true;
             }
@@ -428,18 +431,18 @@ void OnDidApplyAnimationPropertiesHook(void* self, void* methodInfo) {
     }
     if (locked && il2cpp_field_set_value) {
       constexpr int32_t kStageLod = 999;
-      float one = 1.f;
-      if (simField) il2cpp_field_set_value(self, simField, &one);
+      if (simField) il2cpp_field_set_value(self, simField, &targetSim);
       if (blendField) il2cpp_field_set_value(self, blendField, &targetBlend);
       if (lodField) { int32_t hi = kStageLod; il2cpp_field_set_value(self, lodField, &hi); }
       if (abilityLodField) { int32_t hi = kStageLod; il2cpp_field_set_value(self, abilityLodField, &hi); }
-    } else if (!locked && il2cpp_field_set_value && IsRegisteredGlobalCloth(self)) {
+    } else if (!locked && il2cpp_field_set_value && IsRegisteredGlobalCloth(self, &targetBlend)) {
       constexpr int32_t kGlobalLod = 999;
+      if (blendField) il2cpp_field_set_value(self, blendField, &targetBlend);
       float one = 1.f;
       if (simField) il2cpp_field_set_value(self, simField, &one);
       if (lodField) { int32_t hi = kGlobalLod; il2cpp_field_set_value(self, lodField, &hi); }
       if (abilityLodField) { int32_t hi = kGlobalLod; il2cpp_field_set_value(self, abilityLodField, &hi); }
-    } else if (!locked && il2cpp_field_set_value && !IsAuthoredZeroed(self) && IsAuthoredGroup(self)) {
+    } else if (!locked && il2cpp_field_set_value && IsAuthoredGroup(self)) {
       constexpr int32_t kAuthoredLod = 999;
       float targetWeight = AuthoredSerializedWeight(self);
       if (simField) il2cpp_field_set_value(self, simField, &targetWeight);
@@ -467,6 +470,13 @@ void Install(void** assemblies, size_t count) {
     Require(Entry::Install(cloth, "SetClothSimulateWeightIgnorePlaying", {"System.Single"}, "System.Void", false,
                            (void*)SetWeightIgnorePlaying, (void**)&originalSetWeightIgnorePlaying),
             "BeyondBoneCloth.SetClothSimulateWeightIgnorePlaying hook unavailable");
+    try {
+      auto dataClass = FindClass("BeyondDynamicBone", "ClothSerializeData", assemblies, count);
+      if (dataClass) {
+        dataGetter = Exact(cloth, "get_SerializeData", {}, "BeyondDynamicBone.ClothSerializeData", false);
+        dataSimField = FullResourceReload::Field(dataClass, "clothSimulateWeight", "System.Single");
+      }
+    } catch (...) {}
     try { simField = FullResourceReload::Field(cloth, "clothSimulateWeightProperty", "System.Single"); } catch (...) {}
     try { shadowSimField = FullResourceReload::Field(cloth, "_clothSimulateWeightProperty", "System.Single"); } catch (...) {}
     try { blendField = FullResourceReload::Field(cloth, "blendWeightProperty", "System.Single"); } catch (...) {}

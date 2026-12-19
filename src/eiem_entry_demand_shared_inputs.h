@@ -517,25 +517,57 @@ bool SharedInput(void* manifest,uint64_t hash,EiemDemandSharedGraph::Input& inpu
   EiemLoadPerformance::Scope performance(EiemLoadPerformance::DemandLookup);
   auto shared=ExistingShared(manifest,hash);return performance.hit=shared&&shared->graph.Find(hash,input);
 }
-void* SharedName(void* manifest,uint64_t hash,void* info){EiemDemandSharedGraph::Input input;
-  if(!SharedInput(manifest,hash,input))return originalSharedName(manifest,hash,info);
-  if(++sharedIdentityEvents<=64)Log("[DEMAND-SHARED-IDENTITY] key=%016llX name=%s boundary=string",hash,input.name.c_str());
-  return il2cpp_string_new(input.name.c_str());
+void* SharedName(void* manifest,uint64_t hash,void* info){
+  try{
+    EiemDemandSharedGraph::Input input;
+    if(!SharedInput(manifest,hash,input))return originalSharedName(manifest,hash,info);
+    if(++sharedIdentityEvents<=64)Log("[DEMAND-SHARED-IDENTITY] key=%016llX name=%s boundary=string",hash,input.name.c_str());
+    return il2cpp_string_new(input.name.c_str());
+  }catch(const std::exception& e){
+    Log("[DEMAND-SHARED-GAP] phase=name key=%016llX reason=%s",hash,e.what());
+    return originalSharedName(manifest,hash,info);
+  }catch(...){
+    return originalSharedName(manifest,hash,info);
+  }
 }
-void* SharedUnsafe(void* manifest,uint64_t hash,void* info){EiemDemandSharedGraph::Input input;
-  if(!SharedInput(manifest,hash,input))return originalSharedUnsafe(manifest,hash,info);
-  if(++sharedIdentityEvents<=64)Log("[DEMAND-SHARED-IDENTITY] key=%016llX name=%s boundary=unsafe-string",hash,input.name.c_str());
-  auto label=Ref::Make(il2cpp_string_new(input.name.c_str()),false);void* args[]={label.Get()};return Call(sharedApi.unsafeFromString,nullptr,args);
+void* SharedUnsafe(void* manifest,uint64_t hash,void* info){
+  try{
+    EiemDemandSharedGraph::Input input;
+    if(!SharedInput(manifest,hash,input))return originalSharedUnsafe(manifest,hash,info);
+    if(++sharedIdentityEvents<=64)Log("[DEMAND-SHARED-IDENTITY] key=%016llX name=%s boundary=unsafe-string",hash,input.name.c_str());
+    auto label=Ref::Make(il2cpp_string_new(input.name.c_str()),false);void* args[]={label.Get()};return Call(sharedApi.unsafeFromString,nullptr,args);
+  }catch(const std::exception& e){
+    Log("[DEMAND-SHARED-GAP] phase=unsafe-name key=%016llX reason=%s",hash,e.what());
+    return originalSharedUnsafe(manifest,hash,info);
+  }catch(...){
+    return originalSharedUnsafe(manifest,hash,info);
+  }
 }
-int32_t SharedFlags(void* manifest,uint64_t hash,void* info){EiemDemandSharedGraph::Input input;
-  if(!SharedInput(manifest,hash,input))return originalSharedFlags(manifest,hash,info);
-  ++sharedFlagQueries;auto sequence=sharedFlagQueries.load();if(sequence<=16){auto sourceFlags=originalSharedFlags(manifest,input.categorySource,info);
-    Log("[DEMAND-SHARED-METADATA] key=%016llX name=%s flags=0 source=%016llX sourceFlags=%d",hash,input.name.c_str(),input.categorySource,sourceFlags);}
-  return 0;
+int32_t SharedFlags(void* manifest,uint64_t hash,void* info){
+  try{
+    EiemDemandSharedGraph::Input input;
+    if(!SharedInput(manifest,hash,input))return originalSharedFlags(manifest,hash,info);
+    ++sharedFlagQueries;auto sequence=sharedFlagQueries.load();if(sequence<=16){auto sourceFlags=originalSharedFlags(manifest,input.categorySource,info);
+      Log("[DEMAND-SHARED-METADATA] key=%016llX name=%s flags=0 source=%016llX sourceFlags=%d",hash,input.name.c_str(),input.categorySource,sourceFlags);}
+    return 0;
+  }catch(const std::exception& e){
+    Log("[DEMAND-SHARED-GAP] phase=flags key=%016llX reason=%s",hash,e.what());
+    return originalSharedFlags(manifest,hash,info);
+  }catch(...){
+    return originalSharedFlags(manifest,hash,info);
+  }
 }
-uint8_t SharedCategory(void* manifest,uint64_t hash,void* info){EiemDemandSharedGraph::Input input;
-  if(!SharedInput(manifest,hash,input))return originalSharedCategory(manifest,hash,info);
-  ++sharedCategoryQueries;return originalSharedCategory(manifest,input.categorySource,info);
+uint8_t SharedCategory(void* manifest,uint64_t hash,void* info){
+  try{
+    EiemDemandSharedGraph::Input input;
+    if(!SharedInput(manifest,hash,input))return originalSharedCategory(manifest,hash,info);
+    ++sharedCategoryQueries;return originalSharedCategory(manifest,input.categorySource,info);
+  }catch(const std::exception& e){
+    Log("[DEMAND-SHARED-GAP] phase=category key=%016llX reason=%s",hash,e.what());
+    return originalSharedCategory(manifest,hash,info);
+  }catch(...){
+    return originalSharedCategory(manifest,hash,info);
+  }
 }
 std::vector<uint64_t> NativeDependencies(void* manifest,uint64_t hash,void* prototype,bool& complete,bool useHeapList=false){
   auto list=(useHeapList&&StartupDependencies::CanNewHeapList())
@@ -618,6 +650,21 @@ NativeBundle::Handoff SharedHandoff(const EiemDemandSharedGraph::Input& input){
   }catch(const std::exception& e){Log("[DEMAND-SHARED-HANDOFF-GAP] phase=watch key=%016llX reason=%s",input.key,e.what());}
   return {};
 }
+// Report the actual post-limit DDS range. This is encoded payload size,
+// not an estimate of the driver's allocations or the game's total VRAM.
+bool WarnLargeSingleMip(uint64_t key,const EiemDdsTexture::Layout& layout) noexcept {
+  if(layout.mips!=1||layout.bytes<32u*1024u*1024u)return false;
+  // Bound both memory use and output across reloads. A repeated load of
+  // the same shared texture should not flood the ordinary diagnostics.
+  static std::array<uint64_t,64> seen{};
+  static size_t used=0;
+  try{
+    std::lock_guard<std::mutex> lock(sharedQueryLogMutex);
+    if(used==seen.size()||std::find(seen.begin(),seen.begin()+used,key)!=seen.begin()+used)return false;
+    seen[used++]=key;
+    return true;
+  }catch(...){return false;}
+}
 void* SubmitSharedInput(const EiemDemandSharedGraph::Input& input,uint32_t crc,bool asynchronous,const char* boundary){
   auto started=std::chrono::steady_clock::now();if(asynchronous)++sharedPendingLoads;
 #if defined(EIEM_SCRIPT_BINDING_PROBE)
@@ -651,10 +698,13 @@ void* SubmitSharedInput(const EiemDemandSharedGraph::Input& input,uint32_t crc,b
     Log(result ? "[DEMAND-SHARED-SUBMIT] route=%s key=%016llX cab=%s async=%d crc=%u result=%p inputBytes=%zu priorGenerationBundlesRetired=%zu gameProxyOwnsRequest=1" :
                  "[DEMAND-SHARED-SUBMIT-FAIL] route=%s key=%016llX cab=%s async=%d crc=%u result=%p inputBytes=%zu priorGenerationBundlesRetired=%zu gameProxyOwnsRequest=1",
       boundary,input.key,input.cab.c_str(),int(asynchronous),crc,result,input.view?input.view->Size():0,retired);
-    if(result&&input.texture&&settings.Get().detailedDiagnostics){
+    if(result&&input.texture){
       const auto& texture=*input.texture;
       const auto& layout=texture.replacement;
-      Log("[MOD-DDS-NATIVE] key=%016llX texture=%s width=%u height=%u mips=%u encodedBytes=%zu streamingLayout=%d",
+      if(WarnLargeSingleMip(input.key,layout))
+        Log("[MOD-DDS-WARNING] key=%016llX texture=%s width=%u height=%u encodedBytes=%zu mips=1 streamingLayout=0 reason=largeSingleMip",
+          input.key,texture.declaration.id.c_str(),layout.width,layout.height,layout.bytes);
+      if(settings.Get().detailedDiagnostics)Log("[MOD-DDS-NATIVE] key=%016llX texture=%s width=%u height=%u mips=%u encodedBytes=%zu streamingLayout=%d",
         input.key,texture.declaration.id.c_str(),layout.width,layout.height,layout.mips,layout.bytes,int(texture.nativeMipStreaming));
     }
     return result;
@@ -1333,7 +1383,9 @@ uint8_t SharedProxyLoadSync(void* proxy,void* info){
   SharedLoadRouteScope route(manifest,owner,input,proxy);
   auto sequence=++sharedProxyLoadObservations;const bool report=sequence<=96;
   if(report)LogSharedProxyState("LoadSync","before",hash,input,proxy);
-  CompleteSharedProxyImmediate(proxy,input);
+  try{CompleteSharedProxyImmediate(proxy,input);}catch(const std::exception& e){
+    Log("[DEMAND-PROXY-LOAD-GAP] phase=LoadSync-immediate key=%016llX reason=%s",hash,e.what());
+  }catch(...){}
   auto result=originalSharedProxyLoadSync(proxy,info);
   MarkSharedProxyActive(owner,hash);
   if(report)LogSharedProxyState("LoadSync","after",hash,input,proxy);
@@ -1371,32 +1423,36 @@ uint8_t SharedProxyLoadAsync(void* proxy,void* info){
   if(report)LogSharedProxyState("LoadAsync","before",hash,input,proxy);
   auto result=originalSharedProxyLoadAsync(proxy,info);
   if(!result){
-    void* request=nullptr,*bundle=nullptr;il2cpp_field_get_value(proxy,sharedApi.proxyLoadRequestField,&request);
-    il2cpp_field_get_value(proxy,sharedApi.proxyAssetBundleField,&bundle);
-    auto loading=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsLoading,proxy);
-    auto succeeded=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsSuccessToLoad,proxy);
-    auto failed=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsFailedToLoad,proxy);
-    auto invalid=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyHasErrorOrUnloaded,proxy);
-    if(input.view&&loading&&!succeeded&&!failed&&!invalid&&!request&&!bundle){
-      request=SubmitSharedInput(input,0,true,"proxy-lifecycle-fallback");
-      if(request){
-        il2cpp_field_set_value_object(proxy,sharedApi.proxyLoadRequestField,request);
-        void* retained=nullptr;il2cpp_field_get_value(proxy,sharedApi.proxyLoadRequestField,&retained);
-        if(retained==request){
-          result=1;auto fallback=++sharedProxyFallbackLoads;
-          if(fallback<=64)Log("[DEMAND-PROXY-LOAD-FALLBACK] key=%016llX name=%s request=%p gameUpdateLoading=1",
-            hash,input.name.c_str(),request);
-        }else Log("[DEMAND-PROXY-LOAD-GAP] phase=request-bind key=%016llX request=%p retained=%p",
-          hash,request,retained);
-      }else if(sharedApi.proxyFinishWithBundle){
-        // A null native submission cannot be pumped: there is no request for
-        // UpdateLoading to finish. Use the game's terminal failure path rather
-        // than leaving every dependent Prefab waiting on an empty operation.
-        void* args[]={nullptr};RuntimeShapes::Call(sharedApi.proxyFinishWithBundle,proxy,args);
-        Log("[DEMAND-PROXY-LOAD-FAILED] key=%016llX name=%s gameFinishWithBundle=1 emptyRequestWait=0",
-          hash,input.name.c_str());
+    try{
+      void* request=nullptr,*bundle=nullptr;il2cpp_field_get_value(proxy,sharedApi.proxyLoadRequestField,&request);
+      il2cpp_field_get_value(proxy,sharedApi.proxyAssetBundleField,&bundle);
+      auto loading=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsLoading,proxy);
+      auto succeeded=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsSuccessToLoad,proxy);
+      auto failed=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyIsFailedToLoad,proxy);
+      auto invalid=RuntimeShapes::Scalar<uint8_t>(sharedApi.proxyHasErrorOrUnloaded,proxy);
+      if(input.view&&loading&&!succeeded&&!failed&&!invalid&&!request&&!bundle){
+        request=SubmitSharedInput(input,0,true,"proxy-lifecycle-fallback");
+        if(request){
+          il2cpp_field_set_value_object(proxy,sharedApi.proxyLoadRequestField,request);
+          void* retained=nullptr;il2cpp_field_get_value(proxy,sharedApi.proxyLoadRequestField,&retained);
+          if(retained==request){
+            result=1;auto fallback=++sharedProxyFallbackLoads;
+            if(fallback<=64)Log("[DEMAND-PROXY-LOAD-FALLBACK] key=%016llX name=%s request=%p gameUpdateLoading=1",
+              hash,input.name.c_str(),request);
+          }else Log("[DEMAND-PROXY-LOAD-GAP] phase=request-bind key=%016llX request=%p retained=%p",
+            hash,request,retained);
+        }else if(sharedApi.proxyFinishWithBundle){
+          // A null native submission cannot be pumped: there is no request for
+          // UpdateLoading to finish. Use the game's terminal failure path rather
+          // than leaving every dependent Prefab waiting on an empty operation.
+          void* args[]={nullptr};RuntimeShapes::Call(sharedApi.proxyFinishWithBundle,proxy,args);
+          Log("[DEMAND-PROXY-LOAD-FAILED] key=%016llX name=%s gameFinishWithBundle=1 emptyRequestWait=0",
+            hash,input.name.c_str());
+        }
       }
-    }
+    }catch(const std::exception& e){
+      Log("[DEMAND-PROXY-LOAD-GAP] phase=LoadAsync-fallback key=%016llX reason=%s",hash,e.what());
+    }catch(...){}
   }
   MarkSharedProxyActive(owner,hash);
   if(report){LogSharedProxyState("LoadAsync","after",hash,input,proxy);
@@ -1418,7 +1474,11 @@ void SharedProxyLoadImmediate(void* proxy,void* info){
   SharedLoadRouteScope route(manifest,owner,input,proxy);
   auto sequence=++sharedProxyLoadObservations;const bool report=sequence<=96;
   if(report)LogSharedProxyState("_LoadImmediate","before",hash,input,proxy);
-  if(!CompleteSharedProxyImmediate(proxy,input))originalSharedProxyLoadImmediate(proxy,info);
+  bool completed=false;
+  try{completed=CompleteSharedProxyImmediate(proxy,input);}catch(const std::exception& e){
+    Log("[DEMAND-PROXY-LOAD-GAP] phase=LoadImmediate key=%016llX reason=%s",hash,e.what());
+  }catch(...){}
+  if(!completed)originalSharedProxyLoadImmediate(proxy,info);
   MarkSharedProxyActive(owner,hash);
   if(report)LogSharedProxyState("_LoadImmediate","after",hash,input,proxy);
 }
@@ -2170,6 +2230,7 @@ struct DependencyGroup {
         sharedTex->input=prior.texture->input;
         sharedTex->contentHash=prior.texture->contentHash;
         sharedTex->nativeMipStreaming=prior.texture->nativeMipStreaming;
+        sharedTex->borrowedInput=true;
         sharedTex->metadataReadBytes=built->metadataReadBytes;
         sharedTex->dds.reset();
         return sharedTex;
@@ -2573,13 +2634,16 @@ void CommitDependencyInputs(DependencyGroup& group){
     if(isolateJobs.size()>=2){
       const size_t workers=(std::min)(size_t(4),isolateJobs.size());
       std::atomic<size_t> nextIdx{0};
-      std::vector<std::thread> threads;
-      threads.reserve(workers-1);
+      struct ThreadJoinGuard {
+        std::vector<std::thread> threads;
+        ~ThreadJoinGuard(){for(auto& th:threads)if(th.joinable())th.join();}
+      } pool;
+      pool.threads.reserve(workers-1);
+      auto workerFn=[&]{for(;;){const size_t i=nextIdx.fetch_add(1,std::memory_order_relaxed);if(i>=isolateJobs.size())break;runIsolate(i);}};
       for(size_t w=1;w<workers;++w){
-        threads.emplace_back([&]{for(;;){const size_t i=nextIdx.fetch_add(1,std::memory_order_relaxed);if(i>=isolateJobs.size())break;runIsolate(i);}});
+        try{pool.threads.emplace_back(workerFn);}catch(const std::system_error&){break;}
       }
-      for(;;){const size_t i=nextIdx.fetch_add(1,std::memory_order_relaxed);if(i>=isolateJobs.size())break;runIsolate(i);}
-      for(auto& th:threads)th.join();
+      workerFn();
     }else if(isolateJobs.size()==1){
       runIsolate(0);
     }

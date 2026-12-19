@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 namespace Entry {
 
 namespace GameAnimationCloth {
@@ -12,7 +13,8 @@ struct Api {
   void *roots=nullptr,*ignored=nullptr,*simulate=nullptr,*blend=nullptr;
   void *listArray=nullptr,*listSize=nullptr;
   void *updateMode=nullptr,*cullingSettings=nullptr,*cameraCullingMode=nullptr,*cameraCullingMethod=nullptr;
-  void *distanceCullingLength=nullptr,*useDistanceCulling=nullptr;
+  int32_t modeUnscaled=2;
+  void *distanceCullingLength=nullptr,*distanceCullingUse=nullptr,*distanceCullingValue=nullptr,*useDistanceCulling=nullptr;
   void *dataSimulate=nullptr,*dataBlend=nullptr,*resetWhenWeightLow=nullptr;
   void *lodProp=nullptr,*abilityLodProp=nullptr,*dataLod=nullptr,*dataAbilityLod=nullptr;
   void *initProperties=nullptr,*setParameterChange=nullptr,*buildAndRun=nullptr,*disableAutoBuild=nullptr,*setSkipWriting=nullptr;
@@ -241,6 +243,16 @@ void Bind(void** assemblies,size_t count) {
       }
     } catch(...){}
     next.updateMode=bindInt32Enum(data,"updateMode");
+    if(next.updateMode){
+      try {
+        auto mt=il2cpp_field_get_type(next.updateMode);
+        auto mc=mt?il2cpp_class_from_type(mt):nullptr;
+        if(mc){
+          auto ev=FullResourceReload::Enum(mc,"Unscaled");
+          if(ev.width==4)next.modeUnscaled=int32_t(ev.bits);
+        }
+      }catch(...){}
+    }
     try { next.dataSimulate=FullResourceReload::Field(data,"clothSimulateWeight","System.Single"); } catch(...){}
     try { next.dataBlend=FullResourceReload::Field(data,"blendWeight","System.Single"); } catch(...){}
     try { next.resetWhenWeightLow=FullResourceReload::Field(data,"resetSimulationToAnimationPoseWhenWeightLow","System.Boolean"); } catch(...){}
@@ -256,7 +268,18 @@ void Bind(void** assemblies,size_t count) {
         next.cullingSettings=cullField;
         next.cameraCullingMode=bindInt32Enum(cullClass,"cameraCullingMode");
         next.cameraCullingMethod=bindInt32Enum(cullClass,"cameraCullingMethod");
-        try { next.distanceCullingLength=FullResourceReload::Field(cullClass,"distanceCullingLength","System.Single"); } catch(...){}
+        try {
+          auto dlField=FullResourceReload::Field(cullClass,"distanceCullingLength",nullptr);
+          auto dlType=dlField?il2cpp_field_get_type(dlField):nullptr;
+          if(dlType&&il2cpp_type_get_type(dlType)==0x12){
+            auto dlClass=il2cpp_class_from_type(dlType);
+            next.distanceCullingLength=dlField;
+            try { next.distanceCullingUse=FullResourceReload::Field(dlClass,"use","System.Boolean"); } catch(...){}
+            try { next.distanceCullingValue=FullResourceReload::Field(dlClass,"value","System.Single"); } catch(...){}
+          }else if(dlField){
+            try { next.distanceCullingLength=FullResourceReload::Field(cullClass,"distanceCullingLength","System.Single"); } catch(...){}
+          }
+        } catch(...){}
         try { next.useDistanceCulling=FullResourceReload::Field(cullClass,"useDistanceCulling","System.Boolean"); } catch(...){}
       }
     }catch(...){}
@@ -429,8 +452,54 @@ bool MayMove(const Chain& chain,void* bone) {
   return std::any_of(chain.roots.begin(),chain.roots.end(),[&](const Ref& value){return Descendant(bone,value.Get());});
 }
 
-bool IsClothRoot(const Chain& chain,void* bone) {
-  if(chain.backend!=Backend::Beyond)return false;
+inline bool DisableDistanceCulling(void* culling) noexcept {
+  if(!culling)return false;
+  bool changed=false;
+  try {
+    if(api.useDistanceCulling){
+      uint8_t useDist=0;
+      il2cpp_field_get_value(culling,api.useDistanceCulling,&useDist);
+      if(useDist!=0){
+        uint8_t off=0;
+        il2cpp_field_set_value(culling,api.useDistanceCulling,&off);
+        changed=true;
+      }
+    }
+    if(api.distanceCullingLength){
+      if(api.distanceCullingUse||api.distanceCullingValue){
+        void* slider=nullptr;
+        il2cpp_field_get_value(culling,api.distanceCullingLength,&slider);
+        if(slider){
+          if(api.distanceCullingUse){
+            uint8_t u=0;
+            il2cpp_field_get_value(slider,api.distanceCullingUse,&u);
+            if(u!=0){
+              uint8_t off=0;
+              il2cpp_field_set_value(slider,api.distanceCullingUse,&off);
+              changed=true;
+            }
+          }
+        }
+      }else{
+        float dl=0.f;
+        il2cpp_field_get_value(culling,api.distanceCullingLength,&dl);
+        if(dl>0.f){
+          float zero=0.f;
+          il2cpp_field_set_value(culling,api.distanceCullingLength,&zero);
+          changed=true;
+        }
+      }
+    }
+  }catch(...){}
+  return changed;
+}
+
+#ifndef EIEM_GAME_ANIMATION_CLOTH_TYPES_DEFINED
+bool IsClothRoot(const Chain& chain,void* bone,bool includeMagica=false) {
+#else
+bool IsClothRoot(const Chain& chain,void* bone,bool includeMagica) {
+#endif
+  if(!includeMagica&&chain.backend!=Backend::Beyond)return false;
   for(const auto& ignored:chain.ignored)
     if(ignored.Get()==bone||Descendant(bone,ignored.Get()))return false;
   return std::any_of(chain.roots.begin(),chain.roots.end(),[&](const Ref& value){return value.Get()==bone;});
@@ -604,30 +673,71 @@ inline bool SyncTeamDataPtr(unsigned char* td,float wantSim,float wantBlend,bool
   return true;
 }
 
+// Team indices are recycled. Retain weak identities for the deferred write,
+// and validate both links again after the solver dependency has completed.
 struct PendingTeamDataSync {
-  int32_t teamId = -1;
-  float wantSim = 1.f;
-  float wantBlend = 1.f;
+  void* key;  // Compared only. Dereference the weak handles at commit.
+  Ref component,process;
+  int32_t teamId;
+  float simulate=1.f;
+  float blend=1.f;
 };
 inline std::vector<PendingTeamDataSync> pendingTeamDataSyncs;
+
+// These three zero-argument getters have exact signatures checked in Bind.
+// Avoid boxing IDs and booleans on every active chain, as in GetTeamDataPtrById.
+template<class T>
+inline T ClothGetter(void* method,void* owner) {
+  auto fn=reinterpret_cast<T(*)(void*,void*)>(static_cast<MInfo*>(method)->mp);
+  if(fn)return fn(owner,method);
+  if constexpr(std::is_same_v<T,void*>)return Call(method,owner);
+  else return Scalar<T>(method,owner);
+}
+
+inline int32_t LiveTeam(void* component,void*& process) noexcept {
+  try{
+    if(!api.process||!api.running||!api.getTeamId||!RuntimeShapes::Alive(component))return -1;
+    process=ClothGetter<void*>(api.process,component);
+    if(!process||!ClothGetter<unsigned char>(api.running,process))return -1;
+    return ClothGetter<int32_t>(api.getTeamId,process);
+  }catch(...){return -1;}
+}
+
+inline void CancelTeamDataSync(void* component) noexcept {
+  auto& queue=pendingTeamDataSyncs;
+  queue.erase(std::remove_if(queue.begin(),queue.end(),[&](const auto& item){
+    return component ? item.key==component : !item.component.Get();
+  }),queue.end());
+}
 
 inline void FlushPendingTeamDataSyncs() noexcept {
   if(pendingTeamDataSyncs.empty())return;
   for(const auto& item:pendingTeamDataSyncs){
-    if(item.teamId<=0)continue;
-    if(auto td=static_cast<unsigned char*>(GetTeamDataPtrById(item.teamId))){
-      SyncTeamDataPtr(td,item.wantSim,item.wantBlend,nullptr);
-    }
+    void* process=nullptr;
+    if(LiveTeam(item.component.Get(),process)!=item.teamId||process!=item.process.Get())continue;
+    if(auto td=static_cast<unsigned char*>(GetTeamDataPtrById(item.teamId)))
+      SyncTeamDataPtr(td,item.simulate,item.blend,nullptr);
   }
   pendingTeamDataSyncs.clear();
 }
 
-inline void QueueTeamDataSync(int32_t teamId,float wantSim,float wantBlend) noexcept {
-  if(teamId<=0)return;
+inline bool QueueTeamDataSync(const Ref& owner,float blend,StageOverride* ov=nullptr,float simulate=1.f) {
+  auto component=owner.Get();
+  void* process=nullptr;
+  const auto id=LiveTeam(component,process);
+  if(id<=0)return false;
+  Ref weak;
+  if(ov){
+    if(ov->cachedProcess.Get()!=process)ov->cachedProcess=Ref::Make(process,true);
+    ov->cachedTeamId=id;
+    weak=ov->cachedProcess;
+  }else weak=Ref::Make(process,true);
+  PendingTeamDataSync next{component,owner,weak,id,simulate,blend};
   for(auto& item:pendingTeamDataSyncs){
-    if(item.teamId==teamId){item.wantSim=wantSim;item.wantBlend=wantBlend;return;}
+    if(item.key==component){item=std::move(next);return true;}
   }
-  pendingTeamDataSyncs.push_back({teamId,wantSim,wantBlend});
+  pendingTeamDataSyncs.push_back(std::move(next));
+  return true;
 }
 
 inline bool SyncTeamDataDirect(void* process,float wantSim,float wantBlend,bool* driftedOut=nullptr) noexcept {
@@ -694,7 +804,8 @@ struct StandInConfigResult {
 // updateMode=Normal (0) instead of AnimatorLinkage (10), which otherwise stalls at dt=0
 // when there is no RuntimeAnimatorController. Works identically for both vanilla AND
 // authored extra-skeleton (__EFF_*) chains!
-inline bool RebuildStandInClothComponent(void* component,bool authored,StandInConfigResult* stats=nullptr) noexcept {
+inline bool RebuildStandInClothComponent(void* component,bool authored,StandInConfigResult* stats=nullptr,
+                                         int32_t targetUpdateMode=0) noexcept {
   if(!RuntimeShapes::Alive(component))return false;
   constexpr int32_t kStandInLodThreshold=999;
   try {
@@ -718,9 +829,9 @@ inline bool RebuildStandInClothComponent(void* component,bool authored,StandInCo
       if(api.updateMode){
         int32_t mode=0;
         il2cpp_field_get_value(data.Get(),api.updateMode,&mode);
-        if(mode!=0){
-          int32_t normal=0;
-          il2cpp_field_set_value(data.Get(),api.updateMode,&normal);
+        if(mode!=targetUpdateMode){
+          int32_t desiredMode=targetUpdateMode;
+          il2cpp_field_set_value(data.Get(),api.updateMode,&desiredMode);
           if(stats)++stats->modeChanged;
         }
       }
@@ -750,22 +861,7 @@ inline bool RebuildStandInClothComponent(void* component,bool authored,StandInCo
               if(stats)++stats->cullChanged;
             }
           }
-          if(api.useDistanceCulling){
-            uint8_t useDist=0;
-            il2cpp_field_get_value(culling,api.useDistanceCulling,&useDist);
-            if(useDist!=0){
-              uint8_t off=0;
-              il2cpp_field_set_value(culling,api.useDistanceCulling,&off);
-            }
-          }
-          if(api.distanceCullingLength){
-            float dl=0.f;
-            il2cpp_field_get_value(culling,api.distanceCullingLength,&dl);
-            if(dl>0.f){
-              float zero=0.f;
-              il2cpp_field_set_value(culling,api.distanceCullingLength,&zero);
-            }
-          }
+          if(DisableDistanceCulling(culling)&&stats)++stats->cullChanged;
         }
       }
       if(api.dataLod){
@@ -789,15 +885,16 @@ inline bool RebuildStandInClothComponent(void* component,bool authored,StandInCo
         uint8_t off=0;
         il2cpp_field_set_value(data.Get(),api.resetWhenWeightLow,&off);
       }
+      const float targetSim=authored?PhysicsRuntime::AuthoredSerializedWeight(component):1.f;
       if(api.dataSimulate){
-        float one=1.f;
-        il2cpp_field_set_value(data.Get(),api.dataSimulate,&one);
+        float simVal=targetSim;
+        il2cpp_field_set_value(data.Get(),api.dataSimulate,&simVal);
       }
       if(api.dataBlend){
         if(authored){
           float curBlend=1.f;
           il2cpp_field_get_value(data.Get(),api.dataBlend,&curBlend);
-          targetBlend=(std::isfinite(curBlend)&&curBlend>0.05f)?std::clamp(curBlend,0.05f,1.f):1.f;
+          targetBlend=(std::isfinite(curBlend)&&curBlend>=0.f)?std::clamp(curBlend,0.f,1.f):1.f;
         }
         il2cpp_field_set_value(data.Get(),api.dataBlend,&targetBlend);
       }
@@ -812,8 +909,16 @@ inline bool RebuildStandInClothComponent(void* component,bool authored,StandInCo
     }
     if(api.disableAutoBuild)try{Call(api.disableAutoBuild,component);}catch(...){}
     if(api.initProperties)try{Call(api.initProperties,component);}catch(...){}
+    if(api.lodProp){
+      int32_t hi=kStandInLodThreshold;
+      il2cpp_field_set_value(component,api.lodProp,&hi);
+    }
+    if(api.abilityLodProp){
+      int32_t hi=kStandInLodThreshold;
+      il2cpp_field_set_value(component,api.abilityLodProp,&hi);
+    }
 
-    // 3. Re-enable and explicitly BuildAndRun with Normal updateMode!
+    // 3. Re-enable and explicitly BuildAndRun with target updateMode!
     if(api.setBehaviourEnabled){
       unsigned char on=1;
       void* onArgs[]={&on};
@@ -823,16 +928,13 @@ inline bool RebuildStandInClothComponent(void* component,bool authored,StandInCo
     if(api.buildAndRun){
       try{built=Scalar<unsigned char>(api.buildAndRun,component)!=0;}catch(...){}
     }
-    PhysicsRuntime::ForceSetWeightIgnorePlaying(component,1.f);
-    try{Write(component,{1.f,targetBlend},Backend::Beyond);}catch(...){}
+    const float postSim=authored?PhysicsRuntime::AuthoredSerializedWeight(component):1.f;
+    PhysicsRuntime::ForceSetWeightIgnorePlaying(component,postSim);
+    try{Write(component,{postSim,targetBlend},Backend::Beyond);}catch(...){}
     SetSkipWriting(component,false);
     if(api.setParameterChange)try{Call(api.setParameterChange,component);}catch(...){}
-    try{
-      auto proc=Ref::Make(Call(api.process,component),false);
-      if(proc.Get()&&api.teamDataReady){
-        int32_t tid=api.getTeamId?Scalar<int32_t>(api.getTeamId,proc.Get()):-1;
-        if(tid>0&&GetTeamDataPtrById(tid))QueueTeamDataSync(tid,1.f,targetBlend);
-      }
+    if(api.teamDataReady)try{
+      QueueTeamDataSync(Ref::Make(component,true),targetBlend,nullptr,postSim);
     }catch(...){}
     if(built&&stats)++stats->rebuilt;
     return built;
@@ -850,6 +952,11 @@ inline void RegisterGlobalClothComponent(void* component) noexcept {
 inline void UnregisterGlobalClothComponent(void* component) noexcept {
   if (component) globalClothComponents.erase(component);
 }
+
+#if !defined(EIEM_SPLIT_TU_BUILD)
+inline
+#endif
+int32_t UnscaledUpdateMode() noexcept { return api.modeUnscaled; }
 
 #if !defined(EIEM_SPLIT_TU_BUILD)
 inline
@@ -875,7 +982,11 @@ bool IsGlobalClothComponent(void* component) noexcept {
 #if !defined(EIEM_SPLIT_TU_BUILD)
 inline
 #endif
-void ApplyStageOverride(Chain& chain,bool isSpawned) {
+#ifndef EIEM_GAME_ANIMATION_CLOTH_TYPES_DEFINED
+void ApplyStageOverride(Chain& chain,bool isSpawned,int32_t targetUpdateMode=0) {
+#else
+void ApplyStageOverride(Chain& chain,bool isSpawned,int32_t targetUpdateMode) {
+#endif
   if(chain.backend!=Backend::Beyond){
     if(chain.eligible)Update(chain);
     return;
@@ -884,6 +995,8 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
   if(!RuntimeShapes::Alive(comp)||chain.isGlobalCloth||globalClothComponents.count(comp))return;
   const bool forceSimWeight=isSpawned||chain.eligible;
   const bool forceFullBlend=(!chain.authored)&&forceSimWeight;
+  const float wantSim=chain.authored?PhysicsRuntime::AuthoredSerializedWeight(comp):1.f;
+  const float minWantSim=chain.authored?std::max(0.f,wantSim-0.01f):0.999f;
   constexpr int32_t kStageLodThreshold=999;
 
   if(!chain.stageOverride){
@@ -902,19 +1015,18 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
       il2cpp_field_get_value(data.Get(),api.resetWhenWeightLow,&ov.resetWhenWeightLow);
       ov.hasResetLow=true;
     }
-    const float initWantBlend=forceFullBlend?1.f:((std::isfinite(ov.weights.blend)&&ov.weights.blend>0.05f)?std::clamp(ov.weights.blend,0.05f,1.f):1.f);
+    const float initWantBlend=forceFullBlend?1.f:((std::isfinite(ov.weights.blend)&&ov.weights.blend>=0.f)?std::clamp(ov.weights.blend,0.f,1.f):1.f);
     if(forceSimWeight){
-      PhysicsRuntime::LockStageWeight(comp,std::isfinite(ov.weights.simulate)?ov.weights.simulate:1.f,initWantBlend);
+      PhysicsRuntime::LockStageWeight(comp,std::isfinite(ov.weights.simulate)?ov.weights.simulate:1.f,initWantBlend,wantSim);
       ov.lockedWeight=true;
     }
     chain.stageOverride=ov;
   }
 
   auto& ov=*chain.stageOverride;
-  const float wantBlend=forceFullBlend?1.f:((std::isfinite(ov.weights.blend)&&ov.weights.blend>0.05f)?std::clamp(ov.weights.blend,0.05f,1.f):1.f);
+  const float wantBlend=forceFullBlend?1.f:((std::isfinite(ov.weights.blend)&&ov.weights.blend>=0.f)?std::clamp(ov.weights.blend,0.f,1.f):1.f);
   const float minWantBlend=forceFullBlend?0.999f:std::min(wantBlend,0.999f)*0.95f;
-  // Steady-state zero-boxing fast path: sync live TeamData via cached teamId + direct ptr
-  // (zero il2cpp_runtime_invoke, zero GC boxing, zero GCHandle churn across ~100+ chains/frame!).
+  // Reuse weak handles, never the cached team index as proof of ownership.
   if(ov.runningSynced){
     const bool dueVerify=(ov.verifyCountdown<=0);
     if(!dueVerify)--ov.verifyCountdown;
@@ -933,40 +1045,15 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
       }
       if(!drifted&&forceSimWeight){
         const auto cur=Read(comp,Backend::Beyond);
-        if(!std::isfinite(cur.simulate)||cur.simulate<0.999f||
+        if(!std::isfinite(cur.simulate)||cur.simulate<minWantSim||
            !std::isfinite(cur.blend)||cur.blend<minWantBlend)
           drifted=true;
       }
     }
-    if(!drifted&&forceSimWeight&&api.teamDataReady){
-      bool synced=false;
-      if(ov.cachedTeamId>0&&ov.cachedProcess.Get()){
-        if(GetTeamDataPtrById(ov.cachedTeamId)){
-          // Defer direct TeamData writes until ScheduleWithPose completes the Cross-Frame
-          // job dependency so we NEVER race BeyondDynamicBone Burst worker threads!
-          QueueTeamDataSync(ov.cachedTeamId,1.f,wantBlend);
-          synced=true;
-        }else{
-          ov.cachedTeamId=-1;
-          ov.cachedProcess={};
-        }
-      }
-      if(!synced){
-        try{
-          auto proc=Ref::Make(Call(api.process,comp),false);
-          if(proc.Get()){
-            int32_t tid=api.getTeamId?Scalar<int32_t>(api.getTeamId,proc.Get()):-1;
-            if(tid>0&&GetTeamDataPtrById(tid)){
-              ov.cachedProcess=Ref::Make(proc.Get(),true);
-              ov.cachedTeamId=tid;
-              QueueTeamDataSync(tid,1.f,wantBlend);
-            }else{
-              drifted=true;
-            }
-          }else{
-            drifted=true;
-          }
-        }catch(...){drifted=true;}
+    if(!drifted&&forceSimWeight&&api.teamDataReady&&api.getTeamId){
+      if(!QueueTeamDataSync(chain.component,wantBlend,&ov,wantSim)){
+        ov.runningSynced=false;
+        drifted=true;
       }
     }
     if(!drifted){
@@ -989,26 +1076,26 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
     if(isSpawned&&!ov.rebuiltForNormal&&ov.notRunningFrames==15){
       ov.rebuiltForNormal=true;
       ov.buildRetried=true;
-      const bool ok=RebuildStandInClothComponent(comp,chain.authored);
-      Log("[STAGE-CLOTH-RETRY] component=%p authored=%d rebuildOk=%d",comp,int(chain.authored),int(ok));
+      const bool ok=RebuildStandInClothComponent(comp,chain.authored,nullptr,targetUpdateMode);
+      Log("[STAGE-CLOTH-RETRY] component=%p authored=%d mode=%d rebuildOk=%d",comp,int(chain.authored),int(targetUpdateMode),int(ok));
     }
     return;
   }
 
-  // If a spawned stand-in ClothProcess baked AnimatorLinkage (10) at Instantiate time,
-  // rebuild it ONCE with Normal (0) so BeyondDynamicBone steps with real dt instead of 0!
+  // If a spawned stand-in ClothProcess baked AnimatorLinkage (10) (or Normal (0) while UI Showcase requires Unscaled),
+  // rebuild it ONCE with targetUpdateMode so BeyondDynamicBone steps with real dt instead of 0!
   if(isSpawned&&!ov.rebuiltForNormal&&api.getUpdateMode){
     try{
       auto proc=Ref::Make(Call(api.process,comp),false);
       if(proc.Get()){
         const int32_t curMode=Scalar<int32_t>(api.getUpdateMode,proc.Get());
         ov.rebuiltForNormal=true;
-        if(curMode==10){
-          const bool ok=RebuildStandInClothComponent(comp,chain.authored);
+        if(curMode==10||(targetUpdateMode!=0&&curMode!=targetUpdateMode)){
+          const bool ok=RebuildStandInClothComponent(comp,chain.authored,nullptr,targetUpdateMode);
           ov.runningSynced=false;
           ov.verifyCountdown=0;
-          Log("[STAGE-CLOTH-REBUILD] component=%p authored=%d prevMode=%d ok=%d",
-              comp,int(chain.authored),int(curMode),int(ok));
+          Log("[STAGE-CLOTH-REBUILD] component=%p authored=%d prevMode=%d targetMode=%d ok=%d",
+              comp,int(chain.authored),int(curMode),int(targetUpdateMode),int(ok));
           return;
         }
       }
@@ -1046,9 +1133,9 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
     if(api.updateMode){
       int32_t mode=0;
       il2cpp_field_get_value(data.Get(),api.updateMode,&mode);
-      if(mode==10){
-        int32_t normal=0;
-        il2cpp_field_set_value(data.Get(),api.updateMode,&normal);
+      if(mode==10||(targetUpdateMode!=0&&mode!=targetUpdateMode)){
+        int32_t desiredMode=targetUpdateMode;
+        il2cpp_field_set_value(data.Get(),api.updateMode,&desiredMode);
         dirty=true;
       }
     }
@@ -1074,24 +1161,7 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
             dirty=true;
           }
         }
-        if(api.useDistanceCulling){
-          uint8_t useDist=0;
-          il2cpp_field_get_value(culling,api.useDistanceCulling,&useDist);
-          if(useDist!=0){
-            uint8_t off=0;
-            il2cpp_field_set_value(culling,api.useDistanceCulling,&off);
-            dirty=true;
-          }
-        }
-        if(api.distanceCullingLength){
-          float dl=0.f;
-          il2cpp_field_get_value(culling,api.distanceCullingLength,&dl);
-          if(dl>0.f){
-            float zero=0.f;
-            il2cpp_field_set_value(culling,api.distanceCullingLength,&zero);
-            dirty=true;
-          }
-        }
+        if(DisableDistanceCulling(culling))dirty=true;
       }
     }
   }
@@ -1107,14 +1177,14 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
       }
     }
     const auto cur=Read(comp,Backend::Beyond);
-    if(firstRunningSync||!std::isfinite(cur.simulate)||cur.simulate<0.999f){
-      if(!PhysicsRuntime::ForceSetWeightIgnorePlaying(comp,1.f)){
-        float one=1.f;
-        il2cpp_field_set_value(comp,api.simulate,&one);
+    if(firstRunningSync||!std::isfinite(cur.simulate)||cur.simulate<minWantSim){
+      if(!PhysicsRuntime::ForceSetWeightIgnorePlaying(comp,wantSim)){
+        float s=wantSim;
+        il2cpp_field_set_value(comp,api.simulate,&s);
       }
       if(data.Get()&&api.dataSimulate){
-        float one=1.f;
-        il2cpp_field_set_value(data.Get(),api.dataSimulate,&one);
+        float s=wantSim;
+        il2cpp_field_set_value(data.Get(),api.dataSimulate,&s);
       }
       dirty=true;
     }
@@ -1158,19 +1228,8 @@ void ApplyStageOverride(Chain& chain,bool isSpawned) {
     if(PhysicsRuntime::originalApplyAnimProps)PhysicsRuntime::CallOriginalApplyAnimProps(comp);
     else try{Call(api.apply,comp);}catch(...){}
     if(api.setParameterChange)try{Call(api.setParameterChange,comp);}catch(...){}
-    if(forceSimWeight&&api.teamDataReady){
-      try{
-        auto proc=Ref::Make(Call(api.process,comp),false);
-        if(proc.Get()){
-          int32_t tid=api.getTeamId?Scalar<int32_t>(api.getTeamId,proc.Get()):-1;
-          if(tid>0&&GetTeamDataPtrById(tid)){
-            ov.cachedProcess=Ref::Make(proc.Get(),true);
-            ov.cachedTeamId=tid;
-            QueueTeamDataSync(tid,1.f,wantBlend);
-          }
-        }
-      }catch(...){}
-    }
+    if(forceSimWeight&&api.teamDataReady&&api.getTeamId)
+      QueueTeamDataSync(chain.component,wantBlend,&ov,wantSim);
     ov.runningSynced=true;
     ov.propCheckCountdown=8;
   }
@@ -1187,6 +1246,7 @@ void RestoreStageOverride(Chain& chain) noexcept {
   auto saved=std::exchange(chain.stageOverride,std::nullopt);
   if(!saved)return;
   auto comp=chain.component.Get();
+  CancelTeamDataSync(comp);
   std::optional<float> latestGameWeight;
   if(saved->lockedWeight)latestGameWeight=PhysicsRuntime::UnlockStageWeight(comp);
   if(!RuntimeShapes::Alive(comp))return;
@@ -1208,6 +1268,9 @@ void RestoreStageOverride(Chain& chain) noexcept {
     }
     if(saved->lockedWeight){
       float restoreSim=latestGameWeight.value_or(saved->weights.simulate);
+      if(chain.authored){
+        restoreSim=PhysicsRuntime::AuthoredSerializedWeight(comp);
+      }
       if(std::isfinite(restoreSim)){
         if(!PhysicsRuntime::ForceSetWeightIgnorePlaying(comp,restoreSim))
           il2cpp_field_set_value(comp,api.simulate,&restoreSim);
@@ -1233,9 +1296,9 @@ void RestoreStageOverride(Chain& chain) noexcept {
 inline
 #endif
 #ifndef EIEM_GAME_ANIMATION_CLOTH_TYPES_DEFINED
-StandInConfigResult ConfigureStandInCloth(void* owner,bool enableCloth=true) noexcept {
+StandInConfigResult ConfigureStandInCloth(void* owner,bool enableCloth=true,int32_t targetUpdateMode=0) noexcept {
 #else
-StandInConfigResult ConfigureStandInCloth(void* owner,bool enableCloth) noexcept {
+StandInConfigResult ConfigureStandInCloth(void* owner,bool enableCloth,int32_t targetUpdateMode) noexcept {
 #endif
   StandInConfigResult stats;
   if(!RuntimeShapes::Alive(owner)||!api.type.Get()||!FullResourceReload::api.components)return stats;
@@ -1256,7 +1319,14 @@ StandInConfigResult ConfigureStandInCloth(void* owner,bool enableCloth) noexcept
         }
         continue;
       }
-      RebuildStandInClothComponent(component,authored,&stats);
+      // Do not wake cloth components on inactive/hidden costume variants.
+      if(FullResourceReload::api.componentGo&&RuntimeShapes::api.activeInHierarchy){
+        try {
+          void* compGo=Call(FullResourceReload::api.componentGo,component);
+          if(RuntimeShapes::Alive(compGo)&&!RuntimeShapes::ActiveInHierarchy(compGo))continue;
+        }catch(...){}
+      }
+      RebuildStandInClothComponent(component,authored,&stats,targetUpdateMode);
       auto process=Ref::Make(Call(api.process,component),false);
       if(process.Get()&&Scalar<unsigned char>(api.running,process.Get()))++stats.runningAlready;
     }
