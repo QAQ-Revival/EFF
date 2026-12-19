@@ -75,9 +75,24 @@ DWORD Inject(HANDLE process, DWORD pid, const fs::path& dll) {
   }
   return ERROR_DLL_INIT_FAILED;
 }
+// A top-level window of the process that is shown and not minimised.
+bool HasWindow(DWORD pid) {
+  struct Search {
+    DWORD pid;
+    bool found;
+  } search{pid, false};
+  EnumWindows([](HWND window, LPARAM data) -> BOOL {
+    auto& wanted = *reinterpret_cast<Search*>(data);
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    wanted.found = owner == wanted.pid && IsWindowVisible(window) && !IsIconic(window);
+    return !wanted.found;
+  }, reinterpret_cast<LPARAM>(&search));
+  return search.found;
+}
 // The GRYPHLINK build of Endfield refuses to start ("open the game through the official launcher")
 // unless its parent process is the launcher's Games.exe. Like the XXMI Launcher, Games.exe is started
-// suspended and hidden and the game is created with it as parent; it is terminated once the game runs.
+// suspended and hidden and the game is created with it as parent; it is terminated after the game shows its window.
 struct LaunchParent {
   PROCESS_INFORMATION info{};
   ~LaunchParent() { Stop(); }
@@ -159,15 +174,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Handle query(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
         wchar_t executable[32768]{}; DWORD size = 32768;
         if (!query.value || !QueryFullProcessImageNameW(query, 0, executable, &size) || Identity(executable) != Identity(game)) continue;
-        Handle process(OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, entry.th32ProcessID));
+        Handle process(OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ | SYNCHRONIZE, FALSE, entry.th32ProcessID));
         if (!process.value) { Status(root, request, "error", entry.th32ProcessID, GetLastError()); return 1; }
         if (Read(root / ".launch-request") != request || fs::exists(root / "disabled")) return 0;
         const auto error = Inject(process, entry.th32ProcessID, dll);
         // XXMI may still be starting a suspended process whose system modules are not ready.
         if (error == ERROR_MOD_NOT_FOUND) continue;
         Status(root, request, error ? "error" : "loaded", entry.th32ProcessID, error);
-        // The game checks its parent while it starts; Games.exe is ended after that, as XXMI does.
-        if (!error && parent.info.hProcess) Sleep(15000);
+        // The game looks up its parent about a second after its window appears,
+        // some 20 seconds into the start. The stand-in stays well past that.
+        if (!error && parent.info.hProcess) {
+          while (!HasWindow(entry.th32ProcessID))
+            if (WaitForSingleObject(process, 100) != WAIT_TIMEOUT) return 0;
+          WaitForSingleObject(process, 30000);
+        }
         return error ? 1 : 0;
       } while (Process32NextW(snapshot, &entry));
       Sleep(100);
