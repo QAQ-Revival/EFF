@@ -9,12 +9,14 @@ class EiemEntrySettings {
   std::shared_ptr<const EiemGlobalConfig> published=std::make_shared<const EiemGlobalConfig>();
   std::atomic_bool detailedDiagnostics{false};
   std::atomic_bool disableCameraFade{false};
+  std::atomic_bool menuOnly{false};
   std::atomic<uint32_t> toggleModsVk{0};
   std::atomic<uint32_t> toggleModsModifiers{0};
  public:
   EiemGlobalConfig Get() const {return *std::atomic_load(&published);}
   bool DetailedDiagnostics() const noexcept {return detailedDiagnostics.load(std::memory_order_relaxed);}
   bool DisableCameraFade() const noexcept {return disableCameraFade.load(std::memory_order_relaxed);}
+  bool MenuOnly() const noexcept {return menuOnly.load(std::memory_order_relaxed);}
   EiemKeyChord ToggleModsChord() const noexcept {
     EiemKeyChord c{};
     c.vk=toggleModsVk.load(std::memory_order_relaxed);
@@ -28,6 +30,7 @@ class EiemEntrySettings {
     std::atomic_store(&published,value);
     detailedDiagnostics.store(value->detailedDiagnostics,std::memory_order_relaxed);
     disableCameraFade.store(value->disableCameraFade,std::memory_order_relaxed);
+    menuOnly.store(value->menuOnly,std::memory_order_relaxed);
     toggleModsVk.store(value->toggleMods.vk,std::memory_order_relaxed);
     toggleModsModifiers.store(value->toggleMods.modifiers,std::memory_order_relaxed);
   }

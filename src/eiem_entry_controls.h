@@ -4,6 +4,7 @@
 #include "eiem_control_panel.h"
 #include "eiem_mod_key_settings.h"
 #include "eiem_material_switch_plan.h"
+#include "eiem_control_protocol.h"
 #include <chrono>
 namespace Entry {
 #if !defined(EIEM_SPLIT_TU_BUILD)
@@ -2764,6 +2765,98 @@ bool QueueExternalControl(EiemControlPanel::Action action,const char* mod,const 
   }
   return owner&&panel.Submit({view->revision,0,action,owner->id,name,value});
 }
+// Manager control pipe (docs/control-pipe.md), on the frame thread. The pipe
+// addresses Mods, keys, actions and values by their position in these lists,
+// valid within one control generation (revision).
+struct PipeValue {
+  const std::string* variable=nullptr;
+  const EiemControlProgram::Parameter* parameter=nullptr;
+  const EiemDirectory::Control* control=nullptr;
+};
+std::vector<PipeValue> PipeValues(const Package& p) {
+  std::vector<PipeValue> out;
+  if(p.program)for(const auto& [name,parameter]:p.program->parameters)
+    if(parameter.exposed&&!parameter.IsReadOnly())out.push_back({&name,&parameter,nullptr});
+  for(const auto& [name,control]:p.controls)
+    if(!p.program||!p.program->parameters.count(name))out.push_back({&name,nullptr,&control});
+  return out;
+}
+std::vector<const std::string*> PipeActions(const Package& p) {
+  std::vector<const std::string*> out;
+  if(p.program)for(const auto& [id,action]:p.program->actions)if(action.exposed)out.push_back(&id);
+  return out;
+}
+void DescribeControlPipe(EiemControl::Status& status) {
+  status.ready=bool(controlGraph);
+  status.generation=uint32_t(revision);
+  status.hidden=panel.modsHidden.load(std::memory_order_relaxed);
+  status.menuOnly=settings.MenuOnly();
+  status.mods=controlGraph?uint32_t(controlGraph->size()):0;
+  status.failures=0;
+  if(controlGraph)for(const auto& p:*controlGraph)status.failures+=!p.loadError.empty();
+}
+void ListControlPipe(EiemControl::Snapshot& snapshot) {
+  snapshot.mods.clear();
+  if(!controlGraph)return;
+  for(const auto& p:*controlGraph){
+    auto& mod=snapshot.mods.emplace_back();
+    mod.id=p.id;mod.root=p.root.u8string();mod.enabled=!disabledAppearanceMods.count(p.id);
+    const auto enabled=keySwitchEnabled.find(p.id);
+    mod.keys=enabled!=keySwitchEnabled.end()&&enabled->second;
+    const auto values=variables.find(p.id);
+    const auto current=[&](const std::string& name){
+      if(values==variables.end())return std::numeric_limits<double>::quiet_NaN();
+      const auto found=values->second.find(name);
+      return found==values->second.end()?std::numeric_limits<double>::quiet_NaN():found->second;
+    };
+    for(const auto& binding:p.bindings)
+      mod.keyItems.push_back({binding.id,binding.type,EiemFormatKeyChord(binding.key),binding.variable,current(binding.variable)});
+    for(const auto* action:PipeActions(p))mod.actions.push_back(*action);
+    for(const auto& value:PipeValues(p)){
+      EiemControl::ValueItem item;item.variable=*value.variable;item.value=current(item.variable);
+      if(value.parameter){item.min=value.parameter->minimum;item.max=value.parameter->maximum;
+        item.integer=value.parameter->type!=EiemControlProgram::Type::Float;}
+      else {item.min=value.control->minimum;item.max=value.control->maximum;}
+      mod.values.push_back(std::move(item));
+    }
+  }
+}
+// Applies a key, action or value request as the Ins panel's external controls
+// do, without requiring the game window to have focus.
+EiemControl::Error ApplyControlPipe(const EiemControl::Request& request) {
+  using Error=EiemControl::Error;using Command=EiemControl::Command;
+  if(!controlGraph)return Error::NotReady;
+  if(request.generation!=uint32_t(revision))return Error::Stale;
+  if(panel.modsHidden)return Error::ModsHidden;
+  if(request.mod>=controlGraph->size())return Error::NotFound;
+  const auto& p=(*controlGraph)[request.mod];
+  if(disabledAppearanceMods.count(p.id))return Error::Inactive;
+  std::set<std::string> changed;bool publish=false;
+  if(request.command==Command::Key){
+    if(request.target>=p.bindings.size())return Error::NotFound;
+    const auto& binding=p.bindings[request.target];
+    if(binding.type=="hold")return Error::Unsupported;
+    if(!keySwitchEnabled.at(p.id))return Error::Unavailable;
+    publish=SubmitValues(p,{{binding.variable,Advance(binding,variables.at(p.id).at(binding.variable),0)}},{},changed,
+                         binding.id,EventSource::ExternalShortcut);
+  }else if(request.command==Command::Action){
+    const auto actions=PipeActions(p);
+    if(request.target>=actions.size())return Error::NotFound;
+    if(!keySwitchEnabled.at(p.id))return Error::Unavailable;
+    publish=RunAction(p,*actions[request.target],0,changed,EventSource::ExternalShortcut);
+  }else if(request.command==Command::Value){
+    const auto values=PipeValues(p);
+    if(request.target>=values.size())return Error::NotFound;
+    const auto& value=values[request.target];
+    if(value.parameter){try{value.parameter->Validate(request.value);}catch(const std::exception&){return Error::Range;}}
+    else if(request.value<value.control->minimum||request.value>value.control->maximum)return Error::Range;
+    publish=SubmitValues(p,{{*value.variable,request.value}},{},changed,*value.variable,EventSource::External);
+  }else return Error::Unsupported;
+  // SubmitValues clears the Mod's error on success; ControlError records a fault.
+  const bool failed=programErrors.count(p.id)!=0;
+  Capture(changed);if(publish||!changed.empty())PublishPanel(true);
+  return failed?Error::Failed:Error::None;
+}
 void PanelCommands(bool focused,bool (*sample)(const EiemKeyChord&)=Down) {
   bool publish=false;std::set<std::string> changed;
   for(const auto& command:panel.Drain()) {
@@ -3394,6 +3487,8 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
   const bool panelVisible=panel.open||editingText;
   const bool cgBlocked=videoCgActive;
   const auto toggleChord=settings.ToggleModsChord();
+  // menu_only silences the keys that Mods declare; the panel and the control pipe still apply.
+  const bool modKeys=!settings.MenuOnly();
   const auto reserved=[&](const EiemKeyChord& chord){return chord==toggleChord;};
   const auto rendered=[](const Package& package){
     return package.parts.empty()||!shortcutModelRendered||shortcutModelRendered(package.id);
@@ -3423,7 +3518,7 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
     const bool latchedTap = dedupChords && !slot.isHold && !reserved(key.key) && !panelClosedThisFrame &&
                             !physical && !previous && EiemShortcutInput::vkFrame.LatchedChord(key.key, false);
     const bool pkgKeyEnabled = *slot.enabled;
-    const bool down = focused && !cgBlocked && pkgKeyEnabled && !panelVisible && (physical || latchedTap);
+    const bool down = focused && modKeys && !cgBlocked && pkgKeyEnabled && !panelVisible && (physical || latchedTap);
     const bool uiDown = hasUiHold && !cgBlocked && slot.isHold && (*slot.packageId == uiHoldPackage) && (key.id == uiHold);
     if (!uiDown && !down && physical == previous) continue;
     const double before = *slot.varPtr;
@@ -3447,7 +3542,7 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
     const bool enabled=keySwitchEnabled.at(p.id);
     Log("[CONTROL-ANIMATION-KEY] mod=%s vk=%u focused=%d enabled=%d editing=%d story=%d cg=%d",
       p.id.c_str(),binding.chord.vk,int(focused),int(enabled),int(editingText),int(storyOwnsAnimation),int(cgBlocked));
-    if(!focused||editingText||cgBlocked||!enabled)continue;
+    if(!focused||!modKeys||editingText||cgBlocked||!enabled)continue;
     const auto& player=animations.at(p.id);
     if(binding.groups.size()==1){
       const auto& id=binding.groups.front();
@@ -3485,7 +3580,7 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
                     : slot.triggerKind == 1u ? (before && !physical)
                                              : (latchedTap || (physical && EiemInputCode::Press(event.key.vk, before)));
     const bool uiBlocked = slot.allowWhilePanelOpen ? editingText : panelVisible;
-    if (fire && focused && !cgBlocked && !uiBlocked && *slot.enabled && rendered(*slot.owner)) {
+    if (fire && focused && modKeys && !cgBlocked && !uiBlocked && *slot.enabled && rendered(*slot.owner)) {
       const double dt = slot.triggerKind == 2u ? elapsed : 0;
       publish = RunAction(*slot.owner, event.action, dt, changed, EventSource::Keyboard) || publish;
     }

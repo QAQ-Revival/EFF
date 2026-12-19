@@ -273,7 +273,8 @@ bool ImmediateLog(std::string_view line) {
   auto tag=line.substr(1,end-1);
   if(tag=="BUILD"||tag=="CONTROL-PANEL-REQUEST"||
      tag=="ENTRY-GENERATION"||tag=="ENTRY-HOOK-BATCH"||tag=="ENTRY-RELOAD"||
-     tag=="DEMAND-F10-PREPARED"||tag=="DEMAND-F10-COMMIT"||tag=="DEMAND-F10-SETTLED")return true;
+     tag=="DEMAND-F10-PREPARED"||tag=="DEMAND-F10-COMMIT"||tag=="DEMAND-F10-SETTLED"||
+     tag=="CONTROL-RELOAD")return true;
   if(tag=="CONTROL-PANEL-GRAPHICS"){
     return line.find("stage=ready")!=std::string_view::npos||
            line.find("stage=first-paint")!=std::string_view::npos||
@@ -344,7 +345,7 @@ std::atomic<uint64_t> reloadClock{0};
 std::atomic<unsigned> generation{0};
 EiemEntrySettings settings;
 void CommitPendingReload();
-namespace DemandGenerationReload {void Prepare(bool,bool);void Frame();}
+namespace DemandGenerationReload {void Prepare(bool,bool,int,uint64_t);void Frame();}
 namespace ReloadObservation {
 uint64_t Clock();
 void Asset(void*,void*,void*,uint64_t);
@@ -1440,6 +1441,7 @@ size_t NotifyOwnerReleasing(void* root, ReleaseKind kind) noexcept {
 #if !defined(EIEM_SPLIT_TU_BUILD)
 #include "eiem_entry_animation_frame.h"
 #endif
+#include "eiem_entry_control_pipe.h"
 #include "eiem_entry_demand_generation_reload.h"
 #if defined(EIEM_NATIVE_ANIMATION_PROBE) || defined(EIEM_MOD_ANIMATION_PROBE) || defined(EIEM_GAME_ANIMATION_ORDER_PROBE) || defined(EIEM_MESH_CLOTH_DRAW_PROBE) || defined(EIEM_SHAPE_DRAW_PROBE) || defined(EIEM_EXPERIMENTAL_MESH_CLOTH)
 namespace Entry {
@@ -1474,11 +1476,14 @@ void ProcessReloadRequests() {
   DemandLoadingProbe::Watchdog();
   DemandGenerationReload::FlushAppearance();
   const bool toggle=(toggleModsRequests.exchange(0)&1)!=0;
-  const bool readConfig=reload.exchange(false);
-  if(readConfig||toggle||DemandGenerationReload::HasAppearanceRequest()){
+  const auto triggers=ControlPipe::TakeTriggers();
+  if(triggers.readConfig||toggle||triggers.visibility||DemandGenerationReload::HasAppearanceRequest()){
     if(FullResourceReload::enabled&&DemandLoadingProbe::enabled.load())
-      DemandGenerationReload::Prepare(toggle,readConfig);
-    else Log("[DEMAND-F10-REJECT] phase=trigger reason=format3DemandRuntimeUnavailable previousGenerationRetained=1");
+      DemandGenerationReload::Prepare(toggle,triggers.readConfig,triggers.visibility,triggers.ticket);
+    else{
+      Log("[DEMAND-F10-REJECT] phase=trigger reason=format3DemandRuntimeUnavailable previousGenerationRetained=1");
+      ControlPipe::Settled(triggers.ticket,ControlPipe::Outcome(false,"unavailable","Format 3 demand runtime unavailable"));
+    }
   }
 }
 
@@ -1859,6 +1864,7 @@ DWORD StartImpl() {
       __DATE__, __TIME__, GetCurrentProcessId());
   Log("[ENTRY-LOG] file=%s diagnostics=%d rotating=%d",
       logPath.filename().u8string().c_str(), !!logMirror, int(runtimeLogging.load()));
+  ControlPipe::Start();
 #if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
   Log("[DEMAND-SNAPSHOT-STORAGE] directory=%s",
       EiemNativeRandomAccess::snapshotDirectory.u8string().c_str());
@@ -1996,8 +2002,9 @@ DWORD StartImpl() {
     if(!active) RuntimeControls::panel.Close();
     auto shortcut=config.reload;
     bool physical=RuntimeControls::ShortcutDown(shortcut);
+    // A Mod's own panel key is one of its keys; menu_only leaves only the Ins panel.
     customGuiKeys.Poll(RuntimeControls::panel,gui,shortcut,
-      allowHotkeys && !RuntimeControls::panel.editingText,RuntimeControls::ShortcutDown,config.toggleMods);
+      allowHotkeys && !config.menuOnly && !RuntimeControls::panel.editingText,RuntimeControls::ShortcutDown,config.toggleMods);
     if(toggleModsKey.Press(config.toggleMods,RuntimeControls::ShortcutDown(config.toggleMods),
         allowHotkeys && !RuntimeControls::panel.editingText)) {
       ++toggleModsRequests;

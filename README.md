@@ -65,11 +65,14 @@ F10 更新 Mod 资源和规则；DLL 代码更新需要退出并重启游戏。�
 reload=F10
 gui=INSERT
 toggle_mods=F11
+menu_only=false
 
 [Graphics]
 disable_camera_fade=true
 mod_texture_max_size=0
 ```
+
+`menu_only=true` 时，Mod 在 `mod.ini` 里声明的按键（按键、动画键、事件键和作者面板键）不再响应，只能通过 Ins 面板或管理器的[控制管道](docs/control-pipe.md)操作；F10、F11、Ins 不受影响。默认 `false`，按 F10 生效。
 
 `mod_texture_max_size` 默认保留 Mod DDS 的原始分辨率。显存吃紧时可设为 `4096` 或 `2048`，按 F10 应用。EFF 从 DDS 已有的 mip 中选择符合上限的尺寸，只提交其余 mip。如果没有可用 mip 符合上限，带逻辑来源的作者 DDS 会改用声明的游戏原贴图并记录 `[MOD-DDS-SOURCE-FALLBACK]`；仅有旧版 scaffold、无逻辑来源的资源会保留最小可用级别并记录 `capUnmet=1`。此选项只作用于 Mod 自带的 DDS。
 

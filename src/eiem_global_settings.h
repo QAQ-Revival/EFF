@@ -11,6 +11,8 @@ struct EiemGlobalConfig {
   EiemKeyChord reload{VK_F10, 0};
   EiemKeyChord gui{VK_INSERT, 0};
   EiemKeyChord toggleMods{VK_F11, 0};
+  // Mods' own keys stay silent; the Ins panel and the control pipe still work.
+  bool menuOnly = false;
   bool disableCameraFade = true;
   bool allowModCamera = true;
   bool detailedDiagnostics = false;
@@ -36,6 +38,8 @@ static constexpr const char *kEiemDefaultGlobalConfig =
     "reload=F10\n"
     "gui=INSERT\n"
     "toggle_mods=F11\n"
+    "; true silences the keys that Mods declare; use the Ins panel or the manager instead.\n"
+    "menu_only=false\n"
     "\n[Graphics]\n"
     "; Disable CameraMono camera fade; Mod mesh/skip state is unchanged.\n"
     "disable_camera_fade=true\n"
@@ -157,6 +161,12 @@ static bool EiemParseGlobalConfig(std::istream &input, EiemGlobalConfig *out,
       if (!_stricmp(value.c_str(), "true")) next.disableCameraFade = true;
       else if (!_stricmp(value.c_str(), "false")) next.disableCameraFade = false;
       else return fail("disable_camera_fade expects true or false");
+      continue;
+    }
+    if (key == "menu_only") {
+      if (!_stricmp(value.c_str(), "true")) next.menuOnly = true;
+      else if (!_stricmp(value.c_str(), "false")) next.menuOnly = false;
+      else return fail("menu_only expects true or false");
       continue;
     }
     EiemKeyChord chord;

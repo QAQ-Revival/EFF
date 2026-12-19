@@ -561,6 +561,47 @@ void ExternalControlChecks(){
  Install({});
  std::cout<<"PASS external controls: install root, graph revision, keyboard toggle, cycle/press and exposed value domains\n";
 }
+void ControlPipeChecks(){
+ using EiemControl::Command;using EiemControl::Error;
+ auto p=Make("PipeA");
+ physical=0;panel.open=false;Install({p});
+ EiemControl::Status status;DescribeControlPipe(status);
+ Require(status.ready&&status.mods==1&&!status.hidden&&!status.menuOnly&&!status.failures,"pipe status differs from the installed graph");
+ EiemControl::Snapshot snapshot;ListControlPipe(snapshot);
+ Require(snapshot.mods.size()==1&&snapshot.mods[0].id==p.id&&snapshot.mods[0].enabled&&snapshot.mods[0].keys,"pipe list Mod");
+ const auto& keys=snapshot.mods[0].keyItems;
+ Require(keys.size()==3&&keys[0].type=="cycle"&&keys[0].chord=="NUMPAD1"&&keys[0].variable=="$switch"&&keys[0].value==0&&
+         keys[1].type=="hold"&&keys[2].chord=="P","pipe list keys");
+ Require(snapshot.mods[0].actions.empty()&&snapshot.mods[0].values.size()==1&&snapshot.mods[0].values[0].variable=="$shape"&&
+         snapshot.mods[0].values[0].min==0&&snapshot.mods[0].values[0].max==1,"pipe list values");
+ auto apply=[&](Command command,uint32_t target,double value=0,uint32_t mod=0){
+   EiemControl::Request r;r.command=command;r.generation=status.generation;r.mod=mod;r.target=target;r.value=value;
+   return ApplyControlPipe(r);};
+ // No focus is needed, unlike keys and panel commands.
+ Require(apply(Command::Key,0)==Error::None&&variables.at(p.id).at("$switch")==1,"pipe key did not step the cycle");
+ Require(apply(Command::Key,1)==Error::Unsupported&&apply(Command::Key,3)==Error::NotFound&&apply(Command::Key,0,0,1)==Error::NotFound&&
+         apply(Command::Action,0)==Error::NotFound,"pipe accepted a hold key or a missing target");
+ Require(apply(Command::Value,0,.5)==Error::None&&variables.at(p.id).at("$shape")==.5,"pipe value");
+ Require(apply(Command::Value,0,1.5)==Error::Range&&variables.at(p.id).at("$shape")==.5,"pipe value outside the domain");
+ panel.modsHidden=true;Require(apply(Command::Key,0)==Error::ModsHidden,"pipe changed hidden Mods");panel.modsHidden=false;
+ // menu_only silences the Mod's own keys, not the pipe.
+ auto config=EiemGlobalConfig{};config.menuOnly=true;settings.Publish(config);
+ DescribeControlPipe(status);Require(status.menuOnly,"pipe status misses menu_only");
+ physical='P';Frame();physical=0;Frame();
+ Require(variables.at(p.id).at("$switch")==1,"menu_only let a Mod key respond");
+ Require(apply(Command::Key,2)==Error::None&&variables.at(p.id).at("$switch")==2,"menu_only blocked the pipe");
+ settings.Publish(EiemGlobalConfig{});
+ apply(Command::Key,0);physical='P';Frame();physical=0;Frame();
+ Require(variables.at(p.id).at("$switch")==2,"Mod key stayed silent after menu_only was cleared");
+ const auto generation=status.generation;Install({p});DescribeControlPipe(status);
+ EiemControl::Request stale;stale.command=Command::Key;stale.generation=generation;
+ Require(status.generation!=generation&&ApplyControlPipe(stale)==Error::Stale,"pipe request crossed a graph reload");
+ panel.open=true;Queue(Action::Keyboard,p.id,{},0);Frame();panel.open=false;
+ Require(apply(Command::Key,2)==Error::Unavailable&&apply(Command::Value,0,.25)==Error::None,"pipe ignored the Mod's key switch");
+ Install({});DescribeControlPipe(status);
+ Require(!status.ready||status.mods==0,"pipe status kept a removed Mod");
+ std::cout<<"PASS control pipe: list, key/value domains without focus, stale generation, hidden Mods, key switch and menu_only\n";
+}
 void EffectiveCacheChecks(){
  const std::string source="[ParameterX]\nvariable=$x\ndefault=0.2\npublic=true\n"
    "[ParameterDerived]\nvariable=$derived\nvalue=$x*2\n";
@@ -671,6 +712,7 @@ void Checks() {
   ProgramChecks();
   UnifiedWriteChecks();
   ExternalControlChecks();
+  ControlPipeChecks();
   EffectiveCacheChecks();
   AnimationFailureIsolationChecks();
   PlaybackPublicationChecks();

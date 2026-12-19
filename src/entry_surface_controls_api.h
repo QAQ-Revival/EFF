@@ -5,6 +5,7 @@
 // RuntimeStory and RuntimeAnimations.
 #include "entry_core_context.h"
 #include "eiem_shape_animation_player.h"
+#include "eiem_control_protocol.h"
 
 namespace Entry {
 namespace DemandLoadingProbe { struct Manifest; }
@@ -217,6 +218,9 @@ bool IsValidStageSlotSource(const EiemControlProgram::Program::ActorSlot& slot,
 bool ShortcutDown(const EiemKeyChord& key);
 bool QueueExternalControl(EiemControlPanel::Action action, const char* mod, const char* name,
                           const char* root, double value);
+void DescribeControlPipe(EiemControl::Status& status);
+void ListControlPipe(EiemControl::Snapshot& snapshot);
+EiemControl::Error ApplyControlPipe(const EiemControl::Request& request);
 double ShapeValue(const std::string& package, const std::string& variable);
 void Capture(const std::set<std::string>& changed);
 bool IsPartInitiallyVisible(const Package& composedPkg, const std::string& composedPartId) noexcept;

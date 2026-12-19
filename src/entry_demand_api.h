@@ -263,7 +263,7 @@ bool ResolveTargetsForLogicalPathHashes(const std::vector<uint64_t>& pathHashes,
 namespace DemandGenerationReload {
 bool RequestAppearance(const std::string& character, const std::string& mod, bool automatic);
 bool RequestAllCharactersAppearance(bool disableAll);
-void Prepare(bool toggleMods, bool readConfig);
+void Prepare(bool toggleMods, bool readConfig, int visibility, uint64_t ticket);
 void Frame();
 void FlushAppearance();
 bool HasAppearanceRequest();

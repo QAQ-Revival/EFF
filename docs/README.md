@@ -28,6 +28,7 @@
 - [INI 装配](format3-ini-assembly.md)、[通用 INI 控制程序](ini-control-program.md)。
 - [INI 脚本语言 v1](ini-script-language.md)、[需求与架构草案](ini-scripting-design.md)，含 Blender 导出与往返约定。
 - [Lua 逻辑迁移](lua-mod-logic.md)、[可选旧版作者面板](custom-mod-gui.md)。
+- [管理器控制管道](control-pipe.md)：经命名管道重载、隐藏 Mod 和操作按键/参数，以及 `menu_only`。
 - [实现状态与未验收边界](format3-transition-status.md)、[近期架构修复](architecture-repairs-20261112.md)。
 - [DLL / Blender 架构审查](architecture-audit-20261115.md)：F10 控制与动画、作者资源复制/往返、缓存权威和预览失效的当前问题及复现。
 - [面板兼容、Issue 7 与资源架构审查](architecture-review-20261116.md)：AMD/Proton 的证据范围、图形失败退出、多目标重复读取、材质多 Action 与 INI 新增 DDS 往返的实证问题。

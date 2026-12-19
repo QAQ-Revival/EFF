@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | **生产 DLL 门禁** | `build.bat` + `python tools/diagnostics/verify_production_dll.py bin/resource-directory-entry-format3/eff.dll` | 8-TU 生产 `eff.dll` 编译链接、独立静态 CRT、无诊断捕获探针、保留生命周期绑定 |
 | **C++ 控制与 UI 回归** | `tools/diagnostics/build_control_panel_smoke.cmd` → `bin/resource-directory-entry/control_panel_smoke.exe` | 25 组端到端断言：F10 控制/动画相位迁移、多组舞台、INI 规则、`state.ini` 持久化、全局保留键冲突、`EIEM_PANEL_TEST`（开启 ImGui ID 冲突检查）、CustomGUI 与 4K 贴图面板 |
+| **C++ 控制管道回归** | `tools/diagnostics/build_control_pipe_smoke.cmd` → `bin/resource-directory-entry/control_pipe_smoke.exe` | [控制管道](control-pipe.md) 协议解析与应答、重载结束行、`menu_only` 解析、管道抢名/超长/非法字符/第二客户端/空闲断开/超时/停止；列表与按键/参数在上一行的 `ControlPipeChecks` |
 | **C++ 代际指纹回归** | `tools/diagnostics/build_demand_generation_diff_smoke.cmd` | Format 3 代际指纹 diff：无变更、同大小保时间戳覆写、INI DDS 编辑、增删换与**删/改名旧资源不抛异常** |
 | **C++ 按需资源回归** | `tools/diagnostics/build_demand_resource_regressions.cmd` | 7 组断言：外部/逻辑 CAB 依赖解析、共享原生图多 PFB 去重与回滚、作者延迟读校验、稀疏 `EFFMAT` 重放 |
 | **Python `nativepack`** | `PYTHONPATH=".;tools" python -m unittest nativepack.test_control_program nativepack.test_directory_package nativepack.test_effect_native nativepack.test_hashing nativepack.test_mesh nativepack.test_migrate_format2` | 80 项断言：Format 3 目录图、Mesh/Frame/Skin/Shape raw-array 对齐防护、哈希分块容器、Format 2 迁移 |

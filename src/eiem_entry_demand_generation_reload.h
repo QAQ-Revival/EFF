@@ -20,6 +20,7 @@ struct Prepared {
   bool saveAppearance=false;
   bool updateSavedAllCharacterChoices=false;
   std::map<std::string,std::optional<std::string>> nextSavedAllCharacterChoices;
+  uint64_t ticket=0; // the last control pipe request that this candidate answers
 };
 enum class OwnerPhase {AwaitExisting, Queued, Released, WaitingModel, WaitingUI, Done, Ended, Failed};
 struct OwnerReload {
@@ -117,6 +118,10 @@ bool active=false;
 bool hasDeferredRetries=false;
 bool staggerVisibilityRelease=false;
 uint64_t committedGeneration=0;
+// The committed candidate's pipe ticket; its first settlement is reported once.
+uint64_t committedTicket=0;
+std::chrono::steady_clock::time_point committedAt;
+bool settleReported=true;
 ULONGLONG lastBlockedTick=0;
 std::unordered_set<uint64_t> sceneParkedHashes;
 
@@ -384,8 +389,10 @@ Owner MakeUIOwner(void* root,const FullResourceReload::LiveUIModel& live) {
   return owner;
 }
 
-void Prepare(bool toggle=false,bool readConfig=true) {
+// visibility 1 shows and 2 hides the Mods, for the control pipe; toggle flips them for F11.
+void Prepare(bool toggle,bool readConfig,int visibility,uint64_t ticket) {
   std::optional<AppearanceRequest> requested;
+  std::optional<bool> unchanged;
   try {
     auto candidate=std::make_shared<Prepared>();
     std::shared_ptr<const DemandLoadingProbe::InstalledGeneration> previous;
@@ -393,18 +400,27 @@ void Prepare(bool toggle=false,bool readConfig=true) {
     {std::lock_guard<std::mutex> lock(mutex);
       const bool current=committing?committing->modsHidden:modsHidden;
       requested.swap(appearanceRequest);
+      candidate->ticket=(std::max)(ticket,pending?pending->ticket:0);
+      ticket=candidate->ticket;
       candidate->modsHidden=pending?pending->modsHidden:current;
       if(toggle)candidate->modsHidden=!candidate->modsHidden;
+      if(visibility)candidate->modsHidden=visibility==2;
       candidate->reloadConfig=readConfig||(pending&&pending->reloadConfig);
       candidate->saveAppearance=bool(requested)||(pending&&pending->saveAppearance);
       useInstalledDeclarations=requested&&!candidate->reloadConfig&&!candidate->modsHidden&&!pending&&!committing&&!modsHidden;
       if(!candidate->modsHidden&&pending&&pending->saveAppearance)previous=pending->generation;
       else if(committing)previous=committing->generation;
-      if(toggle&&!candidate->reloadConfig&&!candidate->saveAppearance&&candidate->modsHidden==current){
+      if((toggle||visibility)&&!candidate->reloadConfig&&!candidate->saveAppearance&&candidate->modsHidden==current){
         pending.reset();
         hasPendingCandidate.store(false,std::memory_order_release);
-        return;
+        unchanged=current;
       }
+    }
+    if(unchanged){
+      auto result=ControlPipe::Outcome(true);
+      result.hidden=*unchanged;
+      ControlPipe::Settled(ticket,result);
+      return;
     }
     candidate->config=candidate->reloadConfig?EiemEntrySettings::Read(gameDirectory,effDirectory):settings.Get();
     if(candidate->modsHidden&&candidate->saveAppearance){
@@ -503,6 +519,7 @@ void Prepare(bool toggle=false,bool readConfig=true) {
   } catch(const std::exception& error) {
     if(requested)RuntimeControls::panel.appearanceStatus=EiemControlPanel::AppearanceStatus::Failed;
     Log("[DEMAND-F10-REJECT] phase=prepare reason=%s previousGenerationRetained=1 resourcePayloadBytesRead=0",error.what());
+    ControlPipe::Settled(ticket,ControlPipe::Outcome(false,"prepare",error.what()));
   }
 }
 
@@ -1032,6 +1049,7 @@ void Commit(std::shared_ptr<Prepared> candidate) {
       std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
   }
   committedGeneration=resources->serial;active=true;
+  committedTicket=candidate->ticket;committedAt=std::chrono::steady_clock::now();settleReported=false;
   size_t ownerCount=0;for(const auto& batch:reloads)ownerCount+=batch.owners.size();
   Log("[DEMAND-F10-COMMIT] generation=%llu mods=%zu targets=%zu changed=%d paths=%zu owners=%zu pendingUIPaths=%zu uncoveredHelpers=%zu payloadsPreloaded=0 ownerReload=game-lifecycle generationProxyNamespace=1 nativeGenerationIdentity=1 nativeGameBundlesRetained=1 oldBundleLeaseBarrier=0 resourceGenerationReused=%d",
     (unsigned long long)committedGeneration,candidate->generation->packages->size(),
@@ -1534,6 +1552,7 @@ void Frame() {
         RuntimeControls::panel.appearanceStatus=EiemControlPanel::AppearanceStatus::Failed;
       }
       Log("[DEMAND-F10-REJECT] phase=commit reason=%s previousGenerationRetained=1",error.what());
+      ControlPipe::Settled(candidate->ticket,ControlPipe::Outcome(false,"commit",error.what()));
     }
     std::lock_guard<std::mutex> lock(mutex);committing.reset();
     // Spread F11 visibility toggle commit and heavy path reloads onto separate frames
@@ -1660,6 +1679,17 @@ void Frame() {
     }
     Log("[DEMAND-F10-SETTLED] generation=%llu paths=%zu owners=%zu refreshed=%zu ended=%zu failed=%zu failedPaths=%zu uncoveredHelpers=%zu allModResourcesLoaded=0",
       (unsigned long long)committedGeneration,settledPaths,ownerCount,refreshed,ended,failed+failedPaths,failedPaths,uncoveredHelpers);
+    // A deferred retry settles again later; the reload itself is reported once.
+    if(!settleReported){
+      settleReported=true;
+      EiemControl::Reload result;
+      result.ok=true;result.generation=uint32_t(RuntimeControls::revision);result.hidden=modsHidden;
+      result.mods=RuntimeControls::controlGraph?uint32_t(RuntimeControls::controlGraph->size()):0;
+      result.paths=uint32_t(settledPaths);result.owners=uint32_t(ownerCount);
+      result.refreshed=uint32_t(refreshed);result.failed=uint32_t(failed+failedPaths);
+      result.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-committedAt).count();
+      ControlPipe::Settled(committedTicket,result);
+    }
     return;
   }
   // Do not expose a retired world Animator to another frame just because a

@@ -43,6 +43,7 @@ void ReportRuntimeMemory() noexcept {
 void CommitPendingReload() {
   FullResourceReload::PollControlledClones();
   DemandGenerationReload::Frame();
+  ControlPipe::Frame();
   NativeBundle::CollectMemory();
   ::Entry::EffectDebug::Frame();
 #if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
