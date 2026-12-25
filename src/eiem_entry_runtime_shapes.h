@@ -4,7 +4,9 @@
 #include "eiem_entry_controls.h"
 namespace Entry {
 namespace RuntimeMaterials {
-void Register(void*,void*,const RuntimeControls::Spec&);void Frame();void Forget(void*);void Suspend(void*);void Install(void**,size_t);
+bool Register(void*,void*,const RuntimeControls::Spec&);
+void ForgetLazySource(void*,void*);
+void Frame();void Forget(void*);void Suspend(void*);void Install(void**,size_t);
 void BeginDissolve(void*,void*,const RuntimeControls::Spec&,bool,bool);
 bool BeginDissolve(void*,void*,const RuntimeControls::Spec&,float,bool,
                    const std::shared_ptr<const RuntimeControls::DissolveProfiles>&,void*,void* = nullptr);
@@ -206,6 +208,9 @@ struct Bound {
     uint64_t failedControlsRev=~uint64_t(0);
     bool pendingTarget=false,settled=false,prevWantVisible=false;
     bool scoped=false,waiting=false,slotChanged=false,holdingForSibling=false,deferredForInactive=false;
+    Ref bindingSource;
+    bool bindingPending = false;
+    ULONGLONG bindingRetryAt = 0;
     ULONGLONG failedAt=0;
   };
   std::shared_ptr<LazyMaterial> lazyMaterial;
@@ -449,9 +454,44 @@ void RestoreSwitchSlot(void* renderer,Bound& binding) {
   state.displayed.reset();
   state.displayedPart.clear();
 }
+// Slot installation and model readiness can finish in either order.
+// A slot event wakes a blocked handoff. Successful leases leave the active set.
+void WakeLazyRenderer(void* renderer) noexcept {
+  if(!renderer)return;
+  lazyActiveRenderers.insert(renderer);
+  anyLazyInFlight=true;
+}
+void BindLazySource(void* renderer,Bound& binding,const Spec& spec) {
+  auto& lm=*binding.lazyMaterial;
+  if(!lm.bindingPending||!binding.modelReady||!lm.displayed)return;
+  if(lm.bindingRetryAt&&GetTickCount64()<lm.bindingRetryAt){
+    WakeLazyRenderer(renderer);
+    return;
+  }
+  auto mat=lm.displayed->object.Get();
+  if(!Alive(mat)||RendererCompositor::UnwrappedBaseMaterial(renderer)!=mat)return;
+  if(RuntimeMaterials::Register(renderer,binding.mesh.Get(),spec)){
+    lm.bindingSource=lm.displayed->object;
+    lm.bindingPending=false;
+    lm.bindingRetryAt=0;
+  }else{
+    lm.bindingSource={};
+    lm.bindingPending=true;
+    lm.bindingRetryAt=GetTickCount64()+2000;
+    WakeLazyRenderer(renderer);
+  }
+}
+void ReleaseLazySource(void* renderer,Bound::LazyMaterial& lm) {
+  // The lease may have cleared its object before the dead-slot notification.
+  if(auto source=lm.bindingSource.Get())RuntimeMaterials::ForgetLazySource(renderer,source);
+  lm.bindingSource={};
+  lm.bindingPending=false;
+  lm.bindingRetryAt=0;
+}
 void RestoreLazySlot(void* renderer,Bound& binding) {
   if(!binding.lazyMaterial)return;
   auto& lm=*binding.lazyMaterial;
+  ReleaseLazySource(renderer,lm);
   RuntimeMaterials::RetireDissolve(renderer);
   if(lm.displayed&&Alive(renderer))
     RendererCompositor::SetSwitchMaterial(renderer,lm.original,{});
@@ -1352,6 +1392,7 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
   if(wantVisible){
     lm.holdingForSibling=false;
     if(lm.displayed&&!Alive(lm.displayed->object.Get())){
+      ReleaseLazySource(renderer,lm);
       lm.displayed.reset();
       lm.requested.reset();
       lm.failedAt=0;
@@ -1387,10 +1428,11 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
       lm.failedAt=0;
     }
     const bool retryAfterFailure=isFailed&&
-      (!wasWantVisible||lm.material!=spec.material||
+      (!wasWantVisible||lm.material!=spec.material||lm.scoped!=spec.scopedMaterial||
        lm.failedStateRev!=curStateRev||lm.failedControlsRev!=RuntimeControls::revision||
        (lm.failedAt!=0&&now-lm.failedAt>=2000));
-    const bool needRequest=(!lm.requested&&lm.failedAt==0)||lm.material!=spec.material||retryAfterFailure;
+    const bool needRequest=(!lm.requested&&lm.failedAt==0)||lm.material!=spec.material||
+      lm.scoped!=spec.scopedMaterial||retryAfterFailure;
     if(needRequest){
       lm.material=spec.material;
       lm.scoped=spec.scopedMaterial;
@@ -1423,6 +1465,11 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
           (slotChanged&&!RendererCompositor::HasExternalMaterialOverride(renderer)&&
            !RendererCompositor::IsGameReplacingSlot0(renderer));
         if(needApply){
+          if(lm.displayed!=lm.requested){
+            if(lm.displayed&&lm.displayed->object.Get()!=mat)ReleaseLazySource(renderer,lm);
+            lm.bindingPending=true;
+            lm.bindingRetryAt=0;
+          }
           const auto current=RendererCompositor::UnwrappedBaseMaterial(renderer);
           if(!lm.displayed&&!lm.original.Get()&&Alive(current)&&
              !RendererCompositor::IsGameReplacingMaterial(renderer,current)&&
@@ -1434,6 +1481,7 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
           }
           lm.displayed=lm.requested;
         }
+        BindLazySource(renderer,binding,spec);
         materialReady=true;
       }
     }
@@ -1588,7 +1636,11 @@ bool LazyActive(const Bound& binding) noexcept {
   const bool reqPending = lm.requested && lm.requested->status != SwitchMaterial::Failed;
   const bool displayedDead = lm.displayed && !Alive(lm.displayed->object.Get());
   const bool retryDue = lm.prevWantVisible && lm.failedAt != 0 && (GetTickCount64() - lm.failedAt >= 2000);
-  return lm.waiting||lm.slotChanged||lm.holdingForSibling||displayedDead||retryDue||
+  const bool pending=lm.bindingPending&&binding.modelReady&&lm.prevWantVisible&&
+      (!lm.bindingRetryAt||GetTickCount64()>=lm.bindingRetryAt)&&
+      lm.displayed&&lm.displayed==lm.requested&&!RendererCompositor::HasExternalMaterialOverride(binding.renderer.Get())&&
+      !RendererCompositor::IsGameReplacingSlot0(binding.renderer.Get());
+  return pending||lm.waiting||lm.slotChanged||lm.holdingForSibling||displayedDead||retryDue||
          (lm.deferredForInactive&&binding.nativeEnabled)||
          ((lm.displayed||reqPending)&&!binding.authorVisible);
 }
@@ -1671,11 +1723,15 @@ void RegisterRenderer(void* renderer,void* mesh,bool modelReady=true) {
       binding.modelReady=true;
     }
     if(!alreadyBoundSame) ApplyVisibility(renderer,binding,*spec);
+    if(binding.lazyMaterial&&binding.lazyMaterial->bindingPending&&
+       (LazyActive(binding)||binding.lazyMaterial->bindingRetryAt!=0))
+      WakeLazyRenderer(renderer);
     const bool hasModFace = RuntimeControls::modFaceRules.count(spec->package) != 0;
     if(modelReady&&(!spec->skeleton.empty()||!spec->gameSkeleton.empty()||!spec->controls.empty()||!spec->sourceShapes.empty()||hasModFace)&&!binding.bonesRegistered){
       RuntimeBones::Register(renderer,*spec);binding.bonesRegistered=true;
     }
-    if(modelReady&&!alreadyBoundSame) RuntimeMaterials::Register(renderer,mesh,*spec);
+    if(modelReady&&!alreadyBoundSame&&!binding.lazyMaterial)
+      RuntimeMaterials::Register(renderer,mesh,*spec);
   }else if(isOutgoing)return;
   else{
     auto previous=bound.find(renderer);
@@ -2119,7 +2175,7 @@ void ApplyOutputs(int frame) {
     const bool hasControls = !spec->controls.empty();
     if (!hasControls && !visibilityDirty && checkVis) {
       const bool lazyRetryPending = it->second.lazyMaterial && it->second.lazyMaterial->prevWantVisible &&
-                                    it->second.lazyMaterial->failedAt != 0;
+                                    (it->second.lazyMaterial->failedAt != 0 || it->second.lazyMaterial->bindingRetryAt != 0);
       const bool switchRetryPending = it->second.materialSwitch && !it->second.materialSwitch->selectedPart.empty() &&
                                       it->second.materialSwitch->failedAt != 0;
       if ((lazyRetryPending || switchRetryPending) &&
@@ -2149,7 +2205,7 @@ void ApplyOutputs(int frame) {
       itemLazyActive = LazyActive(it->second);
       itemSwitchActive = SwitchRetryOrDead(it->second);
       const bool lazyRetryPending = it->second.lazyMaterial && it->second.lazyMaterial->prevWantVisible &&
-                                    it->second.lazyMaterial->failedAt != 0;
+                                    (it->second.lazyMaterial->failedAt != 0 || it->second.lazyMaterial->bindingRetryAt != 0);
       const bool switchRetryPending = it->second.materialSwitch && !it->second.materialSwitch->selectedPart.empty() &&
                                       it->second.materialSwitch->failedAt != 0;
       if (itemLazyActive || lazyRetryPending) lazyActiveOut = true;
