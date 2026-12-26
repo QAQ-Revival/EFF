@@ -73,7 +73,7 @@ function build({ output = path.join(root, 'build/component'), verifyOnly = false
     files[to] = crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
   }
   fs.writeFileSync(path.join(output, 'component.json'), JSON.stringify({
-    source: 'https://github.com/QAQ-Revival/EFF', sourceCommit: git(['rev-parse', 'HEAD']).stdout, version,
+    source: 'https://github.com/Mira-Tools/EFF', sourceCommit: git(['rev-parse', 'HEAD']).stdout, version,
     upstream: { repository: 'ssice-a/EFF', commit: base }, gameRuntimeValidated: false,
     externalData: 1, ...(sourceDirty ? { localBuild: true, sourceDirty: true } : {}), files
   }, null, 2) + '\n');
