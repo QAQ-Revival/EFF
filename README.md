@@ -1,9 +1,18 @@
+<p align="center">
+  <img src=".github/mira.svg" alt="EFF 图标" width="144" />
+</p>
+
+<h1 align="center">EFF</h1>
+
+<p align="center">
+  《明日方舟：终末地》资源替换框架，支持<a href="MIRA.md">通过 Mira 在游戏目录外安装和热重载 Mod</a>。
+</p>
+
+---
+
 # EFF：终末地资源替换框架
 
 [English](README_EN.md) · [如何提交 Issue](#如何提交-issue)
-
-> [!NOTE]
-> 本仓库是 [QAQ-Revival](https://github.com/QAQ-Revival/QAQ-Revival) 维护的 EFF 修复版，持续合并上游 [ssice-a/EFF](https://github.com/ssice-a/EFF)，由 QAQ-Revival 管理器安装和更新。下文为上游说明，与上游的差别见 [QAQR 修复版](#qaqr-修复版)。
 
 EFF 在《明日方舟：终末地》创建资源和实例前应用 Mod。AnimeStudio 导出来源，Blender 制作并编译独立 Mod，EFF DLL 读取结果并完成游戏内加载与热重载。
 
@@ -65,14 +74,11 @@ F10 更新 Mod 资源和规则；DLL 代码更新需要退出并重启游戏。�
 reload=F10
 gui=INSERT
 toggle_mods=F11
-menu_only=false
 
 [Graphics]
 disable_camera_fade=true
 mod_texture_max_size=0
 ```
-
-`menu_only=true` 时，Mod 在 `mod.ini` 里声明的按键（按键、动画键、事件键和作者面板键）不再响应，只能通过 Ins 面板或管理器的[控制管道](docs/control-pipe.md)操作；F10、F11、Ins 不受影响。默认 `false`，按 F10 生效。
 
 `mod_texture_max_size` 默认保留 Mod DDS 的原始分辨率。显存吃紧时可设为 `4096` 或 `2048`，按 F10 应用。EFF 从 DDS 已有的 mip 中选择符合上限的尺寸，只提交其余 mip。如果没有可用 mip 符合上限，带逻辑来源的作者 DDS 会改用声明的游戏原贴图并记录 `[MOD-DDS-SOURCE-FALLBACK]`；仅有旧版 scaffold、无逻辑来源的资源会保留最小可用级别并记录 `capUnmet=1`。此选项只作用于 Mod 自带的 DDS。
 
@@ -106,17 +112,6 @@ mod_texture_max_size=0
 当前实现、自动回归、本机部署和游戏验收分别记录在[实现状态](docs/format3-transition-status.md)与[架构修复](docs/architecture-repairs-20261112.md)。Manager 已包含安装与迁移链路；玩家无需另装 Blender 或解包器，旧格式迁移仍需兼容工具集。
 
 游戏 F10、软件更新下载和退出后安装是不同链路。当前回归入口与实机场景矩阵见[热重载测试](docs/hot-reload-testing.md)，软件检查/安装故障见[更新诊断](docs/software-update-audit-20261112.md)。实机跨场景、长时资源退休、GPU/活跃动画成本及全部特效组合仍需分别验收，历史单次耗时不代表当前所有场景。
-
-## QAQR 修复版
-
-版本号为“上游版本.N”，N 是本仓库在上游之上的非合并提交数，写在 `eff.dll` 版本资源的第四段（如 `2.0.21.10`）。与上游的差别：
-
-- **外置安装**：`eff.dll` 读写的设置、日志、缓存和 Mod 都相对它自身所在的目录，即 `eff.ini`、`eff_ui.ini`、`eff_appearance.ini`、`eff_log.txt`、`.eff-cache/` 和 `Mods/`。QAQ-Revival 管理器把 EFF 装在自己的 `data\EFF` 下，由 `EFFLoader.exe` 在游戏启动后载入，不需要把文件放进游戏目录；上文的 `plugin/eff.ini`、`plugin/mods/` 在这种安装下对应 `data\EFF\eff.ini`、`data\EFF\Mods\`。没有其他加载器启动游戏时，`EFFLoader.exe --launch <Games.exe>` 以官方启动器的 `Games.exe` 为父进程启动游戏（官方启动器版要求如此，做法同 XXMI Launcher），再载入 EFF。
-- **按需加载**（社区修复中上游尚未采用的部分，原作者 BakaMai）：
-  - 文件名与 Mesh 同名的独立 `.asset` 目标按路径命中后直接视为已定位，不再触发逐包查找。
-  - 提交替换包前，以及回退到原始包加载前，先卸载 EFF 已载入的同名包，避免 `CAB-*` 重名被 Unity 拒绝。
-  - 拼接替换包时合并相邻的未压缩块；按名称查找目标时只读取 Mesh 条目；同一个包对同一 Mesh 的回读校验不重复执行。
-- **构建**：`qaqr/build.cjs` 调用 `build.bat` 并打出管理器使用的组件包，`EFF_VERSION_REVISION` 设定版本第四段。三个作者工具子模块标为 `update = none`，构建时不检出。
 
 ## 致谢与许可
 

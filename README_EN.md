@@ -1,9 +1,18 @@
+<p align="center">
+  <img src=".github/mira.svg" alt="EFF icon" width="144" />
+</p>
+
+<h1 align="center">EFF</h1>
+
+<p align="center">
+  A resource replacement framework for Arknights: Endfield with <a href="MIRA_EN.md">external installation and hot reload through Mira</a>.
+</p>
+
+---
+
 # EFF: Endfield resource replacement framework
 
 [中文](README.md) · [How to report an issue](#how-to-report-an-issue)
-
-> [!NOTE]
-> This repository is the EFF build maintained by [QAQ-Revival](https://github.com/QAQ-Revival/QAQ-Revival). It keeps merging upstream [ssice-a/EFF](https://github.com/ssice-a/EFF) and is installed and updated by the QAQ-Revival manager. The text below is upstream's; the differences are listed under [QAQR build](#qaqr-build).
 
 AnimeStudio exports source assets and templates. Blender creates and compiles each independent Mod. EFF applies the compiled rules before the game creates resources and uses the game's model lifecycle for reloads.
 
@@ -83,17 +92,6 @@ Complete original bundles are not saved in the Mod. Format 3 stores authored res
 Current implementation, automated regressions, local installation and in-game acceptance are tracked separately in [implementation status](docs/format3-transition-status.md) and [architecture repairs](docs/architecture-repairs-20261112.md). Manager ships its installation and migration dependencies; users do not need to install Blender or an unpacker. Legacy migration still needs its compatible toolset.
 
 Game F10 reload, software update lookup/download and installation after exit are separate paths. See [game reload testing](docs/hot-reload-testing.md) and [software update diagnosis](docs/software-update-audit-20261112.md). Cross-scene behavior, long-lived resource retirement, GPU/active-animation costs and effect combinations require separate in-game validation; historical timing samples do not describe every current scene.
-
-## QAQR build
-
-The version is `<upstream version>.N`, where N counts the non-merge commits this repository carries on top of upstream. It is the fourth part of the `eff.dll` version resource, for example `2.0.21.10`. Differences from upstream:
-
-- **External installation**: `eff.dll` reads and writes its settings, log, cache and Mods relative to its own directory: `eff.ini`, `eff_ui.ini`, `eff_appearance.ini`, `eff_log.txt`, `.eff-cache/` and `Mods/`. The QAQ-Revival manager installs EFF under its own `data\EFF`, and `EFFLoader.exe` loads it after the game starts, so no files go into the game directory. Where the text above says `plugin/eff.ini` and `plugin/mods/`, this installation uses `data\EFF\eff.ini` and `data\EFF\Mods\`. When no other loader starts the game, `EFFLoader.exe --launch <Games.exe>` starts it with the official launcher's `Games.exe` as parent process (the launcher build requires this; the XXMI Launcher does the same) and then loads EFF.
-- **On-demand loading** (the parts of a community fix by BakaMai that upstream has not adopted):
-  - A standalone `.asset` target whose file name matches its Mesh counts as located once its path is found, without a search through each bundle.
-  - Before a replacement bundle is submitted, and before a load falls back to the original bundle, EFF unloads the bundle it loaded under the same name, so Unity does not reject a duplicate `CAB-*`.
-  - Adjacent uncompressed blocks are merged when a replacement bundle is spliced, a lookup by name reads Mesh entries only, and the readback check for a Mesh is not repeated for the same bundle.
-- **Build**: `qaqr/build.cjs` runs `build.bat` and writes the component package the manager uses; `EFF_VERSION_REVISION` sets the fourth part of the version. The three author tool submodules are marked `update = none` and are not checked out.
 
 ## Credits and license
 
